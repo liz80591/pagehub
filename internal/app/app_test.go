@@ -52,7 +52,7 @@ func startRun(t *testing.T, c config.Config) (Addrs, context.CancelFunc, chan er
 
 func TestRunServesBothAndShutsDown(t *testing.T) {
 	a, cancel, done := startRun(t, cfg(t))
-	for _, u := range []string{"http://" + a.View.String() + "/x", "http://" + a.Admin.String() + "/"} {
+	for _, u := range []string{"http://" + a.View.String() + "/", "http://" + a.Admin.String() + "/"} {
 		resp, err := http.Get(u)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatal(u, err)

@@ -95,7 +95,13 @@ func Run(ctx context.Context, opt Options) (err error) {
 			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		}
 	}
-	vh, ah := http.Handler(httpview.New()), http.Handler(httpadmin.New())
+	var contentMu sync.RWMutex
+	adminPort := port(adminLn.Addr())
+	vh := http.Handler(httpview.New(httpview.Deps{
+		DB: db, SitesDir: filepath.Join(c.DataDir, storage.SitesDir), Mu: &contentMu, Logger: log,
+		AdminURL: func() string { return "http://" + net.JoinHostPort(hosts.Host(), adminPort) + "/" },
+	}))
+	ah := http.Handler(httpadmin.New())
 	if opt.viewHandler != nil {
 		vh = opt.viewHandler
 	}
