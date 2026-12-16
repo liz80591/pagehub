@@ -230,9 +230,12 @@ func TestSessionNotIssuedAfterCredentialChange(t *testing.T) {
 	e := newEnv(t)
 	boss, _ := e.svc.BootstrapAdmin(ctx, "boss", "老闆", "s3cret-pass")
 	for name, change := range map[string]func(){
-		"reset":   func() { e.svc.ResetPassword(ctx, e.admin, boss.ID) },
-		"cli":     func() { e.svc.SetPasswordCLI(ctx, "boss", "other-pass-1") },
-		"disable": func() { e.svc.SetDisabled(ctx, e.admin, boss.ID, true); e.svc.SetDisabled(ctx, e.admin, boss.ID, false) },
+		"reset": func() { e.svc.ResetPassword(ctx, e.admin, boss.ID) },
+		"cli":   func() { e.svc.SetPasswordCLI(ctx, "boss", "other-pass-1") },
+		"disable": func() {
+			e.svc.SetDisabled(ctx, e.admin, boss.ID, true)
+			e.svc.SetDisabled(ctx, e.admin, boss.ID, false)
+		},
 	} {
 		e.svc.SetPasswordCLI(ctx, "boss", "s3cret-pass")
 		acc, err := e.svc.Login(ctx, "boss", "s3cret-pass")
