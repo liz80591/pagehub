@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"pagehub/internal/config"
 	"pagehub/internal/storage"
+	"pagehub/internal/store"
 )
 
 var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -178,4 +180,49 @@ func TestSecondInstanceLeavesLayoutUntouched(t *testing.T) {
 	if fi, _ := os.Stat(sites); fi.Mode().Perm() != 0o755 {
 		t.Fatalf("second instance modified layout before taking the lock: %v", fi.Mode().Perm())
 	}
+}
+
+func TestRunRefusesToStartOnIllegalRecoveryState(t *testing.T) {
+	c := cfg(t)
+	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.InitLayout(c.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(c.DataDir, "pagehub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(`INSERT INTO fs_operations(id, kind, target_path, had_old, created_at) VALUES (9, 'publish', 'gone', 1, 0)`)
+	db.Close()
+	ready := make(chan Addrs, 1)
+	err = Run(context.Background(), Options{Config: c, Logger: discard, Ready: ready})
+	if err == nil || !strings.Contains(err.Error(), "manual inspection") {
+		t.Fatalf("Run = %v", err)
+	}
+	if len(ready) != 0 {
+		t.Fatal("listeners opened despite failed recovery")
+	}
+}
+
+func TestRunRecoversInterruptedOperation(t *testing.T) {
+	c := cfg(t)
+	os.MkdirAll(c.DataDir, 0o700)
+	storage.InitLayout(c.DataDir)
+	db, _ := store.Open(filepath.Join(c.DataDir, "pagehub.db"))
+	db.Migrate(context.Background())
+	// An interrupted folder creation: row present, directory created.
+	db.Exec(`INSERT INTO fs_operations(id, kind, target_path, had_old, created_ancestors_json, created_at) VALUES (3, 'folder_create', 'half', 0, '["half"]', 0)`)
+	db.Close()
+	os.Mkdir(filepath.Join(c.DataDir, "sites", "half"), 0o700)
+	_, cancel, done := startRun(t, c)
+	if _, err := os.Stat(filepath.Join(c.DataDir, "sites", "half")); !os.IsNotExist(err) {
+		t.Fatal("interrupted folder not rolled back before serving")
+	}
+	cancel()
+	<-done
 }

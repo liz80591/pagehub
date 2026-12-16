@@ -17,6 +17,7 @@ import (
 	"pagehub/internal/config"
 	"pagehub/internal/httpadmin"
 	"pagehub/internal/httpview"
+	"pagehub/internal/service"
 	"pagehub/internal/storage"
 	"pagehub/internal/store"
 )
@@ -69,6 +70,22 @@ func Run(ctx context.Context, opt Options) (err error) {
 		return err
 	}
 
+	// The service exists before the listeners so that startup recovery
+	// (§15.3) completes before anything can read or write content.
+	var contentMu sync.RWMutex
+	var viewPort string // set once the view listener is bound
+	runCtx, fatal := context.WithCancelCause(ctx)
+	defer fatal(nil)
+	hosts := &config.HostResolver{Override: c.PublicHost, Detector: detector(opt)}
+	svc := service.New(service.Config{
+		DB: db, DataDir: c.DataDir, Mu: &contentMu, Logger: log,
+		ViewURL: func(p string) string { return "http://" + net.JoinHostPort(hosts.Host(), viewPort) + "/" + p + "/" },
+		OnFatal: func(err error) { fatal(fmt.Errorf("content store inconsistent, restart to recover: %w", err)) },
+	})
+	if err := svc.Recover(ctx); err != nil {
+		return fmt.Errorf("startup recovery: %w", err)
+	}
+
 	viewLn, err := net.Listen("tcp", c.ViewAddr)
 	if err != nil {
 		return fmt.Errorf("listen view %s: %w", c.ViewAddr, err)
@@ -79,12 +96,8 @@ func Run(ctx context.Context, opt Options) (err error) {
 		return fmt.Errorf("listen admin %s: %w", c.AdminAddr, err)
 	}
 
-	det := config.DefaultDetector()
-	if opt.Detector != nil {
-		det = *opt.Detector
-	}
-	hosts := &config.HostResolver{Override: c.PublicHost, Detector: det}
-	logURLs(log, c, det, hosts, viewLn.Addr(), adminLn.Addr())
+	viewPort = port(viewLn.Addr())
+	logURLs(log, c, hosts.Detector, hosts, viewLn.Addr(), adminLn.Addr())
 
 	newServer := func(h http.Handler) *http.Server {
 		return &http.Server{
@@ -95,7 +108,6 @@ func Run(ctx context.Context, opt Options) (err error) {
 			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		}
 	}
-	var contentMu sync.RWMutex
 	adminPort := port(adminLn.Addr())
 	vh := http.Handler(httpview.New(httpview.Deps{
 		DB: db, SitesDir: filepath.Join(c.DataDir, storage.SitesDir), Mu: &contentMu, Logger: log,
@@ -117,10 +129,17 @@ func Run(ctx context.Context, opt Options) (err error) {
 		opt.Ready <- Addrs{View: viewLn.Addr(), Admin: adminLn.Addr()}
 	}
 
+	go sweepLoop(runCtx, svc, log)
+
 	var runErr error
 	select {
-	case <-ctx.Done():
-		log.Info("shutting down")
+	case <-runCtx.Done():
+		if cause := context.Cause(runCtx); ctx.Err() == nil && cause != nil {
+			runErr = cause
+			log.Error("stopping", "err", cause)
+		} else {
+			log.Info("shutting down")
+		}
 	case runErr = <-errc:
 		log.Error("server stopped unexpectedly", "err", runErr)
 	}
@@ -139,6 +158,29 @@ func Run(ctx context.Context, opt Options) (err error) {
 		runErr = errors.Join(shutErrs...)
 	}
 	return runErr
+}
+
+func detector(opt Options) config.Detector {
+	if opt.Detector != nil {
+		return *opt.Detector
+	}
+	return config.DefaultDetector()
+}
+
+// sweepLoop clears expired uploads and orphaned directories every 10 minutes.
+func sweepLoop(ctx context.Context, svc *service.Service, log *slog.Logger) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := svc.Sweep(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("sweep failed", "err", err)
+			}
+		}
+	}
 }
 
 func serve(s *http.Server, ln net.Listener, name string) error {
