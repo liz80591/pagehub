@@ -43,7 +43,7 @@ func offlineDB(ctx context.Context, dataDir string, fn func(*store.DB, *service.
 	}
 	svc := service.New(service.Config{DB: db, DataDir: dataDir, Mu: &sync.RWMutex{},
 		ViewURL: func(p string) string { return "/" + p + "/" }, // offline: no public host
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil))})
 	return fn(db, svc)
 }
 
