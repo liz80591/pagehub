@@ -547,6 +547,3 @@ func (s *server) transferAll(w http.ResponseWriter, r *http.Request) {
 	}
 	http.Redirect(w, r, "/admin/users?m=transferred", http.StatusSeeOther)
 }
-
-// routesM4 is filled in by the AI publishing milestone.
-func (s *server) routesM4() {}
