@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -133,5 +134,40 @@ func TestPragmasSurviveReopen(t *testing.T) {
 	db.QueryRow("PRAGMA foreign_keys").Scan(&fk)
 	if fk != 1 {
 		t.Fatal("foreign_keys must be on after reopen")
+	}
+}
+
+func TestOpenCreatesPrivateFiles(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(filepath.Join(dir, "pagehub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"pagehub.db", "pagehub.db-wal", "pagehub.db-shm"} {
+		fi, err := os.Stat(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(f, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s perm %v want 0600", f, fi.Mode().Perm())
+		}
+	}
+}
+
+func TestOpenTightensExistingFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "pagehub.db")
+	os.WriteFile(p, nil, 0o644)
+	db, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	fi, _ := os.Stat(p)
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("perm %v", fi.Mode().Perm())
 	}
 }
