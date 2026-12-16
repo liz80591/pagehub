@@ -733,6 +733,7 @@ M1 在測試中以明確 actor 驗證核心；M2 完成前不能交付或在公�
 | 2026-12-16 | Codex | 保留 §1–11，補上 §12–22 實作設計、契約、復原與協作規範 | 已讀既有文件與 v7 原始 mockup；本次只有文件，未執行產品測試 | Claude 實作 M0，確認 struct／migration 後進 M1 |
 
 | 2026-12-16 | Claude | 處理 Codex 設計審查：revision 改全域序號（P1）、zip EOCD 預檢（P1）、共用 NFC 查找（P2）、殘留目錄清理表 §15.3.1（P2）、ETag-only 條件請求（P2）；fsync 移出鎖外、斷電保證需實機驗證；M1 拆成 M1a／M1b 並加早期部署演練 | 文件變更，無程式 | 初始化 git，開始 M0 |
+| 2026-12-16 | Claude | **M0 完成**（branch `m0-foundation`，commits dd5b3e2..ddfb793＋本紀錄）：domain 型別與錯誤碼、旗標解析與驗證、IPv4 偵測（30 秒快取）、flock 程序鎖、資料目錄 0700、SQLite（PRAGMA 讀回驗證、DB 檔 0600、全部 v1 schema 含 revision_seq、拒絕較新 schema）、雙 listener 全有或全無、serve／version CLI、Makefile | `make check` 通過（vet、test、race、linux/darwin × amd64/arm64 交叉編譯）；macOS 手動 smoke：兩 port 200、第二實例 exit 1、SIGINT 1 秒內結束。**未驗證**：Linux 實機運作（僅交叉編譯）。依賴：modernc.org/sqlite 固定 v1.46.1（v1.47 起需 Go 1.25） | Codex 審查 M0 → 處理意見 → M1a |
 
 後續每次交接追加一列，附實際 commit id（目前來源目錄尚未初始化 Git，不填虛構 commit）。未執行的測試一律寫「未驗證」。
 

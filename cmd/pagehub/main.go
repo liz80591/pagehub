@@ -56,4 +56,3 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "pagehub: unknown command %q\n\n%s", args[0], usage)
 	return 2
 }
-
