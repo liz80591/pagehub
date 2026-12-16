@@ -432,6 +432,7 @@ func TestMigrateRefusesNewerSchema(t *testing.T) {
   - `func httpadmin.New() http.Handler` — M0：`GET /` 回 200 "pagehub admin (M0)"，加 `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`
   - `type Options struct { Config config.Config; Logger *slog.Logger; Ready chan<- Addrs }`；`type Addrs struct{ View, Admin net.Addr }`
   - `func app.Run(ctx context.Context, opt Options) error` — 順序：`AcquireLock` → `InitLayout` → `store.Open(<data>/pagehub.db)` → `Migrate` → `net.Listen` view 與 admin（任一失敗：關閉已開的 listener 並回錯）→ 送出 `Ready` → 兩個 `http.Server`（`ReadHeaderTimeout: 10s`、`IdleTimeout: 120s`、`MaxHeaderBytes: 64<<10`，不設全域 WriteTimeout）→ 任一 `Serve` 異常結束或 `ctx.Done()` → 兩者 `Shutdown`（30 秒逾時）→ 關 DB → 釋放鎖。啟動時 log 一行分享網址 `http://<HostResolver.Host()>:<view port>/` 與管理網址；偵測到多個候選或只有 loopback 時 log 警告並提示 `--public-host`。
+  - `cmd/pagehub/main.go` 宣告 `var version = "dev"`，由 Makefile 以 `-ldflags "-X main.version=..."` 注入；`pagehub version` 印出它。
   - CLI：`pagehub serve [flags]`、`pagehub version`；exit code 0 正常、1 執行錯誤、2 用法錯誤（`errors.Is(err, config.ErrUsage)` 或未知子命令）。SIGINT／SIGTERM 取消 ctx。`func run(args []string, stdout, stderr io.Writer) int` 供測試。
 
 - [ ] **Step 1: Write the failing tests**
@@ -492,7 +493,7 @@ func TestRunExitCodes(t *testing.T) {
 - [ ] **Step 2: Run `go test ./internal/app/ ./internal/httpview/ ./cmd/...` — expect FAIL**
 - [ ] **Step 3: 實作 handler 佔位、`app.Run`、`main.go`**
 - [ ] **Step 4: Run — expect PASS**
-- [ ] **Step 5: 手動 smoke** — `go run ./cmd/pagehub serve --data-dir $(mktemp -d)/d --view-addr 127.0.0.1:18765 --admin-addr 127.0.0.1:18766`，log 顯示兩個網址；`curl -i` 兩個 port 各回 200；Ctrl-C 後程序在 30 秒內結束。
+- [ ] **Step 5: 手動 smoke** — `make run VIEW_ADDR=127.0.0.1:18765 ADMIN_ADDR=127.0.0.1:18766`，log 顯示兩個網址；`curl -i` 兩個 port 各回 200；Ctrl-C 後程序在 30 秒內結束。
 - [ ] **Step 6: Commit** `feat(app): dual listener lifecycle and serve CLI`
 
 ---
@@ -505,12 +506,9 @@ func TestRunExitCodes(t *testing.T) {
 - [ ] **Step 1: 全部驗證**
 
 ```bash
-go vet ./...
-go test ./...
-go test -race ./...
-for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/pagehub || echo "FAIL $t"; done
+make check
 ```
-Expected: 全部成功、沒有 `FAIL`。
+Expected: vet、test、race、四平台 cross 全部成功（Makefile 在 repo 根目錄）。
 
 - [ ] **Step 2: 在 §22.1 追加一列**：commit id、M0 完成內容、實際執行的驗證、未驗證項目（Linux 實機運作未驗證——只做了交叉編譯）、下一步 M1a。
 
