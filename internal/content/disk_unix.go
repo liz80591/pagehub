@@ -12,3 +12,13 @@ var freeBytes = func(p string) (uint64, error) {
 	}
 	return uint64(st.Bavail) * uint64(st.Bsize), nil
 }
+
+// FreeBytes reports the space available on dir's filesystem.
+func FreeBytes(dir string) (uint64, error) { return freeBytes(dir) }
+
+// SetFreeBytesForTest replaces the free-space probe; call the result to undo.
+func SetFreeBytesForTest(f func(string) (uint64, error)) (restore func()) {
+	old := freeBytes
+	freeBytes = f
+	return func() { freeBytes = old }
+}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"pagehub/internal/content"
 	"context"
 	"errors"
 	"fmt"
@@ -264,4 +265,72 @@ func TestENOSPCMapsToStorageUnavailable(t *testing.T) {
 	e.svc.hook = hookAt("move-target", fmt.Errorf("rename: %w", syscall.ENOSPC))
 	_, err := e.svc.Publish(ctx, e.wang, PublishCommand{UploadID: u.UploadID, Path: "p"})
 	wantCode(t, err, domain.CodeStorageUnavailable)
+}
+
+func TestSpoolSurvivesSweepUntilReleased(t *testing.T) {
+	e := newEnv(t)
+	dir, release, err := e.svc.NewSpool(ctx, e.wang)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Sweep(ctx)
+	if ok, _ := exists(dir); !ok {
+		t.Fatal("sweeper removed an active spool")
+	}
+	release()
+	if ok, _ := exists(dir); ok {
+		t.Fatal("release left the spool")
+	}
+}
+
+// Codex M2 P1: receiving a body is admitted like an analysis — receive
+// slots, per-user count, temporary-space quota and free disk — before any
+// byte is written.
+func TestSpoolAdmission(t *testing.T) {
+	e := newEnv(t)
+	var releases []func()
+	defer func() {
+		for _, r := range releases {
+			r()
+		}
+	}()
+	for i := 0; i < e.svc.cfg.MaxUserUploads; i++ {
+		_, rel, err := e.svc.NewSpool(ctx, e.wang)
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		releases = append(releases, rel)
+	}
+	_, _, err := e.svc.NewSpool(ctx, e.wang)
+	wantCode(t, err, domain.CodeUploadQuotaExceeded)
+
+	for i := len(releases); i < e.svc.cfg.MaxReceives; i++ {
+		_, rel, err := e.svc.NewSpool(ctx, e.lee)
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		releases = append(releases, rel)
+	}
+	_, _, err = e.svc.NewSpool(ctx, e.admin)
+	wantCode(t, err, domain.CodeServerBusy)
+}
+
+func TestSpoolQuotaAndDisk(t *testing.T) {
+	e := newEnv(t)
+	e.svc.cfg.MaxTmpBytes = e.svc.cfg.Limits.RawBytes // no room for one body plus overhead
+	_, _, err := e.svc.NewSpool(ctx, e.wang)
+	wantCode(t, err, domain.CodeServerBusy)
+
+	e2 := newEnv(t)
+	restore := content.SetFreeBytesForTest(func(string) (uint64, error) { return 1 << 20, nil })
+	defer restore()
+	_, _, err = e2.svc.NewSpool(ctx, e2.wang)
+	wantCode(t, err, domain.CodeStorageUnavailable)
+}
+
+func TestSpoolRequiresActiveUser(t *testing.T) {
+	e := newEnv(t)
+	e.db.Exec(`UPDATE users SET disabled = 1 WHERE id = ?`, e.wang.UserID)
+	_, _, err := e.svc.NewSpool(ctx, e.wang)
+	wantCode(t, err, domain.CodeUnauthorized)
 }
