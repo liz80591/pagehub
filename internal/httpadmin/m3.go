@@ -70,12 +70,18 @@ func (s *server) publishPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) webUpload(w http.ResponseWriter, r *http.Request) {
 	u, _ := userFrom(r)
-	up, release, err := s.parseUpload(w, r, actorOf(u), map[string]bool{"csrf_token": true}, false)
+	up, release, err := s.parseUpload(w, r, actorOf(u), map[string]bool{"csrf_token": true, "replace": true}, false)
 	if err != nil {
 		s.jsonFail(w, r, err)
 		return
 	}
 	defer release()
+	if prev := up.fields["replace"]; prev != "" {
+		if err := s.Svc.DiscardUpload(r.Context(), actorOf(u), prev); err != nil {
+			s.jsonFail(w, r, err)
+			return
+		}
+	}
 	src, closeSrc, err := up.source()
 	if err != nil {
 		s.jsonFail(w, r, err)
@@ -133,6 +139,9 @@ func (s *server) webPublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rev, err := revisionField(r.PostFormValue("expected_revision"), true)
+	if err == nil && ow && rev == nil {
+		err = badReq("覆蓋時必須帶 expected_revision。")
+	}
 	if err != nil {
 		s.jsonFail(w, r, err)
 		return
@@ -268,7 +277,14 @@ func (s *server) folderDelete(w http.ResponseWriter, r *http.Request) {
 		s.logErr(r, err)
 		_, code, _ := errorInfo(err)
 		if code == string(domain.CodeRevisionConflict) {
-			code = "folder_changed"
+			// Show the refreshed list for a new confirmation (§15.4).
+			if pv, perr := s.Svc.PreviewDeleteFolder(r.Context(), actorOf(u), id); perr == nil {
+				p := s.page(r, "刪除資料夾", "all")
+				p.Error = flashError("folder_changed")
+				p.Data = pv
+				s.render(w, r, http.StatusConflict, "folder_delete", p)
+				return
+			}
 		}
 		http.Redirect(w, r, "/admin/pages?e="+code, http.StatusSeeOther)
 		return
@@ -408,7 +424,9 @@ var userErrors = map[string]string{
 }
 
 func (s *server) adminUsers(w http.ResponseWriter, r *http.Request) {
-	s.renderUsers(w, r, http.StatusOK, nil, "")
+	u, _ := userFrom(r)
+	created, _ := s.secrets.take(u.token, "user", s.Now()).(*createdUser)
+	s.renderUsers(w, r, http.StatusOK, created, "")
 }
 
 func (s *server) createUser(w http.ResponseWriter, r *http.Request) {
@@ -421,8 +439,9 @@ func (s *server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.renderUsers(w, r, status, nil, msg)
 		return
 	}
-	// The initial password is shown once, in this response only (§7).
-	s.renderUsers(w, r, http.StatusOK, &createdUser{Username: acc.Username, Password: pw}, "")
+	// The initial password is shown once, on the page this redirects to (§7).
+	s.secrets.put(u.token, "user", &createdUser{Username: acc.Username, Password: pw}, s.Now())
+	http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
 }
 
 func (s *server) resetPassword(w http.ResponseWriter, r *http.Request) {
@@ -447,7 +466,8 @@ func (s *server) resetPassword(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.renderUsers(w, r, http.StatusOK, &createdUser{Username: name, Password: pw, Reset: true}, "")
+	s.secrets.put(u.token, "user", &createdUser{Username: name, Password: pw, Reset: true}, s.Now())
+	http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
 }
 
 func (s *server) setDisabled(disabled bool) http.HandlerFunc {

@@ -149,6 +149,7 @@ func TestAdminUserManagement(t *testing.T) {
 	boss := e.user("boss", domain.RoleAdmin)
 	c, csrf := e.login("boss", "password-boss")
 	rec := c.post("/admin/users", url.Values{"csrf_token": {csrf}, "username": {"mei"}, "display_name": {"小美"}, "role": {"user"}}, adminOrig)
+	rec = c.get(rec.Header().Get("Location"))
 	m := secretRe.FindStringSubmatch(rec.Body.String())
 	if rec.Code != 200 || m == nil {
 		t.Fatalf("create: %d %.400s", rec.Code, rec.Body.String())
@@ -167,6 +168,7 @@ func TestAdminUserManagement(t *testing.T) {
 	var meiID int64
 	e.db.QueryRow(`SELECT id FROM users WHERE username='mei'`).Scan(&meiID)
 	rec = c.post(fmt.Sprintf("/admin/users/%d/reset-password", meiID), url.Values{"csrf_token": {csrf}}, adminOrig)
+	rec = c.get(rec.Header().Get("Location"))
 	if rec.Code != 200 || !secretRe.MatchString(rec.Body.String()) || !strings.Contains(rec.Body.String(), "已重設 mei") {
 		t.Fatalf("reset: %d", rec.Code)
 	}
@@ -214,8 +216,8 @@ func TestAdminPagesFoldersAndTransfer(t *testing.T) {
 		t.Fatalf("preview: %d", pv.Code)
 	}
 	e.publishAs(wang, "em/c", "new")
-	if rec := c.post(fmt.Sprintf("/admin/folders/%d/delete", em), url.Values{"csrf_token": {csrf}, "fingerprint": {fp[1]}}, adminOrig); rec.Header().Get("Location") != "/admin/pages?e=folder_changed" {
-		t.Fatalf("stale fingerprint: %q", rec.Header().Get("Location"))
+	if rec := c.post(fmt.Sprintf("/admin/folders/%d/delete", em), url.Values{"csrf_token": {csrf}, "fingerprint": {fp[1]}}, adminOrig); rec.Code != 409 {
+		t.Fatalf("stale fingerprint: %d", rec.Code)
 	}
 	pv = c.get(fmt.Sprintf("/admin/folders/%d/delete", em))
 	fp = regexp.MustCompile(`name="fingerprint" value="([^"]+)"`).FindStringSubmatch(pv.Body.String())
@@ -236,3 +238,92 @@ func TestAdminPagesFoldersAndTransfer(t *testing.T) {
 }
 
 var _ = http.StatusOK
+
+// Codex M3 P2: a web overwrite must carry the revision it was checked at.
+func TestWebOverwriteRequiresRevision(t *testing.T) {
+	e := newTEnv(t)
+	wang := e.user("wang", domain.RoleUser)
+	e.publishAs(wang, "p", "<title>v1</title>")
+	c, csrf := e.login("wang", "password-wang")
+	up := jsonOf(t, c.postMultipart("/uploads", csrf, mpPart{"file", "a.html", "v2"}))
+	rec := c.post("/publish", url.Values{"csrf_token": {csrf}, "upload_id": {up["upload_id"].(string)}, "path": {"p"}, "overwrite": {"true"}}, adminOrig)
+	if m := jsonOf(t, rec); rec.Code != 400 || m["error"] != "invalid_request" {
+		t.Fatalf("overwrite without revision: %d %v", rec.Code, m)
+	}
+}
+
+// Codex M3 P2: one-time secrets are delivered by POST/303/GET, shown once,
+// so a refresh neither repeats the action nor shows the secret again.
+func TestOneTimeSecretsUsePostRedirectGet(t *testing.T) {
+	e := newTEnv(t)
+	e.user("boss", domain.RoleAdmin)
+	c, csrf := e.login("boss", "password-boss")
+	rec := c.post("/admin/users", url.Values{"csrf_token": {csrf}, "username": {"mei"}, "display_name": {"小美"}, "role": {"user"}}, adminOrig)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/users" {
+		t.Fatalf("create: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if strings.Contains(rec.Header().Get("Location"), "pw") {
+		t.Fatal("secret in redirect")
+	}
+	first := c.get("/admin/users")
+	if !secretRe.MatchString(first.Body.String()) {
+		t.Fatal("secret not shown after redirect")
+	}
+	if second := c.get("/admin/users"); secretRe.MatchString(second.Body.String()) {
+		t.Fatal("secret shown twice")
+	}
+	// Another admin's session never sees it.
+	var meiID int64
+	e.db.QueryRow(`SELECT id FROM users WHERE username='mei'`).Scan(&meiID)
+	rec = c.post(fmt.Sprintf("/admin/users/%d/reset-password", meiID), url.Values{"csrf_token": {csrf}}, adminOrig)
+	if rec.Code != 303 {
+		t.Fatalf("reset: %d", rec.Code)
+	}
+	other := e.client()
+	other.cookies = map[string]*http.Cookie{}
+	if strings.Contains(other.get("/admin/users").Body.String(), `class="secret"`) {
+		t.Fatal("secret leaked")
+	}
+	if !secretRe.MatchString(c.get("/admin/users").Body.String()) {
+		t.Fatal("reset secret not shown")
+	}
+}
+
+// Codex M3 P3: a stale folder fingerprint shows the refreshed preview (409).
+func TestFolderDeleteConflictShowsFreshPreview(t *testing.T) {
+	e := newTEnv(t)
+	wang := e.user("wang", domain.RoleUser)
+	e.user("boss", domain.RoleAdmin)
+	e.publishAs(wang, "em/a", "<title>A</title>")
+	c, csrf := e.login("boss", "password-boss")
+	var em int64
+	e.db.QueryRow(`SELECT id FROM nodes WHERE path='em'`).Scan(&em)
+	pv := c.get(fmt.Sprintf("/admin/folders/%d/delete", em))
+	fp := regexp.MustCompile(`name="fingerprint" value="([^"]+)"`).FindStringSubmatch(pv.Body.String())
+	e.publishAs(wang, "em/new-page", "<title>新頁</title>")
+	rec := c.post(fmt.Sprintf("/admin/folders/%d/delete", em), url.Values{"csrf_token": {csrf}, "fingerprint": {fp[1]}}, adminOrig)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "新頁") || !strings.Contains(rec.Body.String(), "有變動") {
+		t.Fatalf("conflict: %d", rec.Code)
+	}
+}
+
+func TestUploadReplaceFreesQuota(t *testing.T) {
+	e := newTEnv(t)
+	e.user("wang", domain.RoleUser)
+	c, csrf := e.login("wang", "password-wang")
+	prev := ""
+	for i := 0; i < 6; i++ {
+		parts := []mpPart{{"file", "a.html", "x"}}
+		if prev != "" {
+			parts = append([]mpPart{{"replace", "", prev}}, parts...)
+		}
+		rec := c.postMultipart("/uploads", csrf, parts...)
+		if rec.Code != 201 {
+			t.Fatalf("upload %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+		prev = jsonOf(t, rec)["upload_id"].(string)
+	}
+	if n := countRows(t, e, `SELECT count(*) FROM uploads`); n != 1 {
+		t.Fatalf("%d pending uploads", n)
+	}
+}

@@ -300,3 +300,11 @@ func TestSessionRenewedFlag(t *testing.T) {
 		t.Fatalf("not renewed: %+v", s)
 	}
 }
+
+// Codex M3 P1: an admin resetting their own password would lose the session
+// before seeing the new one; they must use the change-password page.
+func TestResetOwnPasswordRefused(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.ResetPassword(ctx, e.admin, e.admin.UserID)
+	wantCode(t, err, domain.CodeInvalidRequest)
+}

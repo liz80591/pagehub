@@ -23,7 +23,7 @@
       <td>{{if .Disabled}}<span class="pill off">已停用</span>{{else if .MustChange}}<span class="pill warn">待改密碼</span>{{else}}<span class="pill ok">啟用</span>{{end}}</td>
       <td>{{.PageCount}}</td>
       <td class="actions">
-        {{if not .Disabled}}<form method="post" action="/admin/users/{{.ID}}/reset-password" data-confirm="重設 {{.DisplayName}} 的密碼？對方會被登出，所有 token 失效。"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm">重設密碼</button></form>{{end}}
+        {{if eq .ID $.Data.SelfID}}<a class="btn sm" href="/password">改密碼</a>{{else if not .Disabled}}<form method="post" action="/admin/users/{{.ID}}/reset-password" data-confirm="重設 {{.DisplayName}} 的密碼？對方會被登出，所有 token 失效。"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm">重設密碼</button></form>{{end}}
         {{if .PageCount}}<a class="btn sm" href="/admin/users/{{.ID}}/transfer-pages">轉移頁面…</a>{{end}}
         {{if ne .ID $.Data.SelfID}}{{if .Disabled}}<form method="post" action="/admin/users/{{.ID}}/enable"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm">啟用</button></form>
         {{else}}<form method="post" action="/admin/users/{{.ID}}/disable" data-confirm="停用 {{.DisplayName}}？對方會立即登出，token 失效；頁面保留。"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm danger">停用</button></form>{{end}}{{end}}

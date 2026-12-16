@@ -47,14 +47,21 @@
     var res;
     try { res = await fetch(url, opts); } catch (e) { return { ok: false, network: true, body: null }; }
     var body = null;
-    try { body = await res.json(); } catch (e) { /* non-JSON */ }
+    try { body = await res.json(); } catch (e) {
+      // A cut-off or non-JSON body is never success (Codex M3).
+      return { ok: false, network: res.ok, status: res.status, body: null };
+    }
     if (res.status === 401) { location.href = "/login"; }
-    return { ok: res.ok, status: res.status, body: body };
+    return { ok: res.ok && body !== null && typeof body === "object", status: res.status, body: body };
   }
 
   // ---- 1. file ----
   var fileInput = $("file"), drop = $("drop");
-  fileInput.addEventListener("change", function () { if (fileInput.files[0]) upload(fileInput.files[0]); });
+  fileInput.addEventListener("change", function () {
+    var f = fileInput.files[0];
+    fileInput.value = ""; // so choosing the same file again fires change
+    if (f) upload(f);
+  });
   $("file-change").addEventListener("click", function () { fileInput.value = ""; fileInput.click(); });
   ["dragenter", "dragover"].forEach(function (t) {
     drop.addEventListener(t, function (e) { e.preventDefault(); drop.classList.add("over"); });
@@ -68,13 +75,24 @@
   });
 
   async function upload(file) {
+    try { await doUpload(file); } catch (e) {
+      st.uploading = false; st.upload = null;
+      drop.classList.remove("hidden"); $("file-card").classList.add("hidden");
+      note("file-note", "bad", "上傳結果無法讀取，請再試一次。");
+      update();
+    }
+  }
+
+  async function doUpload(file) {
     var lower = file.name.toLowerCase();
     if (!/\.(html|zip)$/.test(lower)) { note("file-note", "bad", "只接受 .html 或 .zip 檔案。"); return; }
     if (file.size > maxBytes) { note("file-note", "bad", "檔案超過 " + fmtBytes(maxBytes) + " 上限。"); return; }
+    var prev = st.upload && st.upload.upload_id;
     st.upload = null; st.uploading = true; update();
     drop.classList.add("hidden"); $("file-card").classList.add("hidden");
     note("file-note", "info", "上傳並檢查中…");
     var fd = new FormData();
+    if (prev) fd.append("replace", prev); // free the earlier choice's quota slot
     fd.append("file", file, file.name);
     var r = await call("/uploads", { method: "POST", body: fd });
     st.uploading = false;
@@ -85,6 +103,7 @@
       return;
     }
     var a = r.body;
+    if (!a.upload_id || !Array.isArray(a.candidates)) throw new Error("bad analysis");
     st.upload = a;
     var isZip = /\.zip$/.test(lower);
     $("file-kind").textContent = isZip ? "ZIP" : "HTML";
@@ -208,7 +227,16 @@
       return;
     }
     st.check = r.body;
-    var c = r.body, kinds = { free: "ok", mine: "warn", admin_override: "warn" };
+    var c = r.body;
+    if (lockedPath && c.status !== "mine" && c.status !== "admin_override") {
+      // The page was deleted or changed hands: never turn an update into a
+      // new page silently (Codex M3).
+      st.check = null;
+      note("path-note", "bad", "原頁面已被刪除或已不屬於你，無法更新。請回「我的頁面」確認後重新發佈。");
+      update();
+      return;
+    }
+    var kinds = { free: "ok", mine: "warn", admin_override: "warn" };
     var text = c.status === "free" ? "✓ 路徑可用：" + c.url : c.message;
     if (c.status === "admin_override" && c.owner) text = "這是 " + c.owner.display_name + " 的頁面；你可以管理者身分覆蓋，擁有者不變。";
     note("path-note", kinds[c.status] || "bad", text);
@@ -237,11 +265,12 @@
     if (go.disabled || !c) return;
     st.busy = true; update();
     note("go-note", null);
+    var overwrite = lockedPath ? true : c.status !== "free";
     var rev = lockedPath ? lockedRev : (c.revision != null ? String(c.revision) : "");
     var form = new URLSearchParams({
       csrf_token: csrf, upload_id: st.upload.upload_id, path: c.path,
-      entry: needEntry() ? $("entry").value : "", overwrite: c.status === "free" ? "false" : "true",
-      expected_revision: c.status === "free" ? "" : rev
+      entry: needEntry() ? $("entry").value : "", overwrite: overwrite ? "true" : "false",
+      expected_revision: overwrite ? rev : ""
     });
     var r = await call("/publish", {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString()
@@ -251,6 +280,7 @@
     var msg = r.network ? "網路錯誤：不確定是否已發佈，請到「我的頁面」確認後再試。" : errMsg(r.body, "發佈失敗。");
     if (r.body && (r.body.error === "upload_expired" || r.body.error === "not_found")) {
       st.upload = null;
+      fileInput.value = "";
       $("file-card").classList.add("hidden");
       drop.classList.remove("hidden");
       note("file-note", "bad", "上傳已過期或已使用，請重新選擇檔案。");

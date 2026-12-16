@@ -269,6 +269,9 @@ func (s *Service) ResetPassword(ctx context.Context, a domain.Actor, userID int6
 	if err != nil {
 		return "", err
 	}
+	if acc.ID == a.UserID {
+		return "", badRequest("要變更自己的密碼，請使用「改密碼」。")
+	}
 	pw := auth.NewInitialPassword()
 	hash, err := auth.HashPassword(pw)
 	if err != nil {

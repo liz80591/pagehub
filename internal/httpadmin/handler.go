@@ -40,6 +40,7 @@ type server struct {
 	loginLimit *auth.Limiter
 	apiLimit   *auth.Limiter
 	apiIPLimit *auth.Limiter // before authentication (Codex M2 P2)
+	secrets    oneTime
 }
 
 // New returns the admin handler.

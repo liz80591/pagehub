@@ -291,3 +291,24 @@ func (s *Service) NewSpool(ctx context.Context, a domain.Actor) (string, func(),
 
 // Limits returns the content limits in force.
 func (s *Service) Limits() content.Limits { return s.cfg.Limits }
+
+// DiscardUpload deletes one of the actor's pending uploads (a replaced file
+// choice). Unknown or someone else's ids are ignored. It holds the content
+// lock so it cannot interleave with a publish consuming the same upload; the
+// row goes first, so a crash leaves only a directory the sweeper removes.
+func (s *Service) DiscardUpload(ctx context.Context, a domain.Actor, id string) error {
+	a, _, err := s.authorize(ctx, s.db, a)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ? AND user_id = ?`, id, a.UserID)
+	if err != nil {
+		return internal(err)
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		os.RemoveAll(s.dir(storage.TmpDir, id))
+	}
+	return nil
+}
