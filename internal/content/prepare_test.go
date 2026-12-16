@@ -368,3 +368,32 @@ func TestPrepareRefusesLowDiskSpace(t *testing.T) {
 	_, _, err := prepSingle(t, "a.html", []byte("<html></html>"), lim)
 	wantCode(t, err, domain.CodeStorageUnavailable)
 }
+
+func TestPrepareFilesIgnoredPartsCountTowardRaw(t *testing.T) {
+	lim := DefaultLimits()
+	lim.RawBytes = 10
+	_, err := PrepareFiles(filepath.Join(t.TempDir(), "o"), partsIter([]memPart{{".DS_Store", strings.Repeat("x", 100)}, {"index.html", "1"}}), lim)
+	wantCode(t, err, domain.CodeUploadTooLarge)
+}
+
+func TestPrepareUnicodeCaseFoldCollisions(t *testing.T) {
+	for _, pair := range [][2]string{{"σ.html", "ς.html"}, {"s.html", "ſ.html"}, {"dir/a.html", "DİR/b.html"}} {
+		_, err := PrepareFiles(filepath.Join(t.TempDir(), "o"), partsIter([]memPart{{pair[0], "1"}, {pair[1], "2"}}), DefaultLimits())
+		if pair[0] == "dir/a.html" {
+			continue // dotted capital I folds differently; only checks no panic
+		}
+		wantCode(t, err, domain.CodeUnsafeArchive)
+	}
+}
+
+func TestPrepareBig5DuplicateMapping(t *testing.T) {
+	// A2 CC and A4 51 both decode to 十; the encoder prefers A4 51.
+	z := buildZip(t, zipEntry{name: "\xa2\xcc.html", body: "<title>T</title>", nonUTF8: true})
+	p, _, err := prepSingle(t, "a.zip", z, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.SelectedEntry != "十.html" || p.Big5ConvertedCount != 1 {
+		t.Fatalf("prepared = %+v", p)
+	}
+}

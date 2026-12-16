@@ -79,6 +79,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	case redirect.code != 0:
+		// Page layouts change on overwrite; never let a redirect be cached.
+		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Location", redirect.to)
 		w.WriteHeader(redirect.code)
 		return

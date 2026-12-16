@@ -122,3 +122,57 @@ func TestCheckEOCDZip64(t *testing.T) {
 		t.Fatalf("err = %v; want unsafe_archive", err)
 	}
 }
+
+func threeEntryZip(t *testing.T) []byte {
+	return makeZip(t, map[string]string{"a.html": "a", "b.html": "b", "c.html": "c"})
+}
+
+func TestCheckEOCDRejectsAmbiguousEnd(t *testing.T) {
+	base := threeEntryZip(t)
+	// Trailing byte after the EOCD.
+	z := append(append([]byte(nil), base...), 'X')
+	if err := checkEOCD(bytes.NewReader(z), int64(len(z)), 2000, 4<<20); !isCode(err, domain.CodeUnsafeArchive) {
+		t.Errorf("trailing byte: %v", err)
+	}
+	// A second EOCD hidden in the first one's comment, plus one trailing byte:
+	// archive/zip would pick the inner one.
+	o := eocdOffset(base)
+	inner := make([]byte, 22)
+	copy(inner, base[o:o+22])
+	binary.LittleEndian.PutUint16(inner[8:], 6000)
+	binary.LittleEndian.PutUint16(inner[10:], 6000)
+	binary.LittleEndian.PutUint16(inner[20:], 0)
+	z = append([]byte(nil), base[:o+22]...)
+	binary.LittleEndian.PutUint16(z[o+20:], uint16(len(inner)+1))
+	z = append(append(z, inner...), 'X')
+	if err := checkEOCD(bytes.NewReader(z), int64(len(z)), 2000, 4<<20); !isCode(err, domain.CodeUnsafeArchive) {
+		t.Errorf("double EOCD: %v", err)
+	}
+}
+
+func TestCheckEOCDScansActualRecords(t *testing.T) {
+	base := threeEntryZip(t)
+	o := eocdOffset(base)
+	cdOff := binary.LittleEndian.Uint32(base[o+16:])
+	first := 46 + int(binary.LittleEndian.Uint16(base[cdOff+28:])) + int(binary.LittleEndian.Uint16(base[cdOff+30:])) + int(binary.LittleEndian.Uint16(base[cdOff+32:]))
+
+	// Claims 1 entry and a directory of one record: more records follow.
+	z := append([]byte(nil), base...)
+	binary.LittleEndian.PutUint16(z[o+8:], 1)
+	binary.LittleEndian.PutUint16(z[o+10:], 1)
+	binary.LittleEndian.PutUint32(z[o+12:], uint32(first))
+	if err := checkEOCD(bytes.NewReader(z), int64(len(z)), 2000, 4<<20); !isCode(err, domain.CodeUnsafeArchive) {
+		t.Errorf("hidden records: %v", err)
+	}
+	// Claimed count disagrees with the records present (low 16 bits match trick).
+	z = append([]byte(nil), base...)
+	binary.LittleEndian.PutUint16(z[o+8:], 2)
+	binary.LittleEndian.PutUint16(z[o+10:], 2)
+	if err := checkEOCD(bytes.NewReader(z), int64(len(z)), 2000, 4<<20); !isCode(err, domain.CodeUnsafeArchive) {
+		t.Errorf("count mismatch: %v", err)
+	}
+	// Actual records over the cap even if the claim is small is caught by the scan.
+	if err := checkEOCD(bytes.NewReader(base), int64(len(base)), 2, 4<<20); !isCode(err, domain.CodeUnsafeArchive) {
+		t.Errorf("cap: %v", err)
+	}
+}

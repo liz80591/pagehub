@@ -183,3 +183,13 @@ func TestConditionalRequestsUseETagOnly(t *testing.T) {
 		t.Fatal("asset ETags collide")
 	}
 }
+
+func TestRedirectsAreNotCached(t *testing.T) {
+	f := newFixture(t)
+	for _, p := range []string{"/em/q4", "/r/", "/em/q4/detail"} {
+		rec := f.do(t, "GET", p, nil)
+		if rec.Code/100 != 3 || rec.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s: %d cache=%q", p, rec.Code, rec.Header().Get("Cache-Control"))
+		}
+	}
+}

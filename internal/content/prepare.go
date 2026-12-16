@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/encoding/traditionalchinese"
 
 	"pagehub/internal/domain"
@@ -132,15 +134,21 @@ func PrepareFiles(dst string, next func() (string, io.Reader, error), lim Limits
 		if err != nil {
 			return nil, unsafeArchive("檔案路徑不安全：" + name)
 		}
+		cr := &countReader{r: r, left: lim.RawBytes - raw}
 		switch classify(clean) {
 		case pathIgnored:
 			b.ignored++
-			io.Copy(io.Discard, r)
+			if _, err := io.Copy(io.Discard, cr); err != nil {
+				if cr.over {
+					return nil, tooLargeRaw()
+				}
+				return nil, err
+			}
+			raw += cr.n
 			continue
 		case pathHidden:
 			return nil, unsafeArchive("不接受隱藏檔：" + clean)
 		}
-		cr := &countReader{r: r, left: lim.RawBytes - raw}
 		if err := b.addFile(clean, cr); err != nil {
 			if cr.over {
 				return nil, tooLargeRaw()
@@ -270,9 +278,6 @@ func decodeName(f *zip.File) (string, bool, error) {
 	if err != nil || strings.ContainsRune(dec, utf8.RuneError) {
 		return "", false, bad
 	}
-	if enc, err := traditionalchinese.Big5.NewEncoder().String(dec); err != nil || enc != raw {
-		return "", false, bad
-	}
 	return dec, true, nil
 }
 
@@ -312,10 +317,13 @@ func (b *builder) finish(err error) error {
 	return err
 }
 
+// foldKey is the collision key: Unicode case folding, then NFC (§16.2).
+func foldKey(p string) string { return norm.NFC.String(cases.Fold().String(p)) }
+
 func collision(p string) error { return unsafeArchive("檔名重複或大小寫衝突：" + p) }
 
 func (b *builder) register(p string, dir bool) (isNew bool, err error) {
-	key := strings.ToLower(p)
+	key := foldKey(p)
 	if prev, ok := b.fold[key]; ok {
 		if prev == p && dir && b.kinds[p] {
 			return false, nil
@@ -341,7 +349,9 @@ func (b *builder) addDir(p string) error {
 	if len(b.dirs) > b.lim.DirEntries {
 		return tooLargeExpanded(fmt.Sprintf("資料夾超過 %d 個", b.lim.DirEntries))
 	}
-	if err := b.root.Mkdir(p, 0o700); err != nil {
+	if err := b.root.Mkdir(p, 0o700); os.IsExist(err) {
+		return collision(p)
+	} else if err != nil {
 		return err
 	}
 	d, err := b.root.Open(p)
@@ -380,6 +390,9 @@ func (b *builder) addFile(p string, r io.Reader) error {
 		return err
 	}
 	f, err := b.root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if os.IsExist(err) {
+		return collision(p) // the filesystem folds names we did not
+	}
 	if err != nil {
 		return err
 	}
