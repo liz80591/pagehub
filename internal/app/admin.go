@@ -17,6 +17,11 @@ import (
 // offline opens the data directory for a CLI command while holding the
 // process lock, so it never races a running server (§14.2).
 func offline(ctx context.Context, dataDir string, fn func(*service.Service) error) error {
+	return offlineDB(ctx, dataDir, func(_ *store.DB, s *service.Service) error { return fn(s) })
+}
+
+// offlineDB is offline with the database handle too.
+func offlineDB(ctx context.Context, dataDir string, fn func(*store.DB, *service.Service) error) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
@@ -37,8 +42,9 @@ func offline(ctx context.Context, dataDir string, fn func(*service.Service) erro
 		return err
 	}
 	svc := service.New(service.Config{DB: db, DataDir: dataDir, Mu: &sync.RWMutex{},
+		ViewURL: func(p string) string { return "/" + p + "/" }, // offline: no public host
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	return fn(svc)
+	return fn(db, svc)
 }
 
 // CreateAdmin creates an administrator from the command line (§5: the first
