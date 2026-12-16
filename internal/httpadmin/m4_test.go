@@ -72,6 +72,10 @@ func TestTokensFromAIPage(t *testing.T) {
 	e.user("lee", domain.RoleUser)
 	c, csrf := e.login("wang", "password-wang")
 	rec := c.post("/tokens", url.Values{"csrf_token": {csrf}, "name": {"我的 MacBook"}}, adminOrig)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/ai" {
+		t.Fatalf("token create should redirect: %d", rec.Code)
+	}
+	rec = c.get("/ai")
 	m := tokenRe.FindStringSubmatch(rec.Body.String())
 	if rec.Code != 200 || m == nil {
 		t.Fatalf("create token: %d", rec.Code)

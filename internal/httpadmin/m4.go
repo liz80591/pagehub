@@ -81,10 +81,12 @@ func (s *server) renderAI(w http.ResponseWriter, r *http.Request, status int, ne
 }
 
 func (s *server) aiPage(w http.ResponseWriter, r *http.Request) {
-	s.renderAI(w, r, http.StatusOK, "", "")
+	u, _ := userFrom(r)
+	tok, _ := s.secrets.take(u.token, "token", s.Now()).(string)
+	s.renderAI(w, r, http.StatusOK, tok, "")
 }
 
-// createToken shows the new token in this response only (§10.1).
+// createToken shows the new token once, on the page it redirects to (§10.1).
 func (s *server) createToken(w http.ResponseWriter, r *http.Request) {
 	u, _ := userFrom(r)
 	tok, _, err := s.Svc.CreateToken(r.Context(), actorOf(u), r.PostFormValue("name"))
@@ -94,7 +96,8 @@ func (s *server) createToken(w http.ResponseWriter, r *http.Request) {
 		s.renderAI(w, r, status, "", msg)
 		return
 	}
-	s.renderAI(w, r, http.StatusOK, tok, "")
+	s.secrets.put(u.token, "token", tok, s.Now())
+	http.Redirect(w, r, "/ai", http.StatusSeeOther)
 }
 
 func (s *server) revokeToken(w http.ResponseWriter, r *http.Request) {
