@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/encoding/traditionalchinese"
+	"golang.org/x/text/unicode/norm"
 
 	"pagehub/internal/domain"
 )
