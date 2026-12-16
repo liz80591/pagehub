@@ -77,7 +77,7 @@ func (s *Service) removeSubtree(ctx context.Context, a domain.Actor, n nodeInfo,
 			return err
 		}
 		return s.step("move-old")
-	}, func(tx *sql.Tx) error {
+	}, func(ctx context.Context, tx *sql.Tx) error {
 		args := subtreeArgs(n.Path)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM page_details WHERE node_id IN (SELECT n.id FROM nodes n WHERE `+subtreeWhere+`)`, args...); err != nil {
 			return err
@@ -108,11 +108,11 @@ func (s *Service) removeSubtree(ctx context.Context, a domain.Actor, n nodeInfo,
 // DeletePage deletes a page (owner or admin). expectedRevision, when given,
 // must match the current revision.
 func (s *Service) DeletePage(ctx context.Context, a domain.Actor, pageID int64, expectedRevision *int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	a, _, err := s.authorize(ctx, s.db, a)
 	if err != nil {
 		return err
@@ -135,11 +135,11 @@ func (s *Service) DeletePage(ctx context.Context, a domain.Actor, pageID int64, 
 
 // CreateFolder creates an (empty) folder and any missing ancestors.
 func (s *Service) CreateFolder(ctx context.Context, a domain.Actor, path string) (Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return Folder{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	a, _, err := s.authorize(ctx, s.db, a)
 	if err != nil {
 		return Folder{}, err
@@ -175,7 +175,7 @@ func (s *Service) CreateFolder(ctx context.Context, a domain.Actor, path string)
 			}
 		}
 		return s.step("mkdir-ancestors")
-	}, func(tx *sql.Tx) error {
+	}, func(ctx context.Context, tx *sql.Tx) error {
 		now := s.ms()
 		if err := insertFolders(ctx, tx, st.missing, a.UserID, now); err != nil {
 			return err
@@ -261,11 +261,11 @@ func (s *Service) PreviewDeleteFolder(ctx context.Context, a domain.Actor, nodeI
 // DeleteFolder deletes a folder and its whole subtree (admin). The subtree
 // must still match the confirmed preview's fingerprint.
 func (s *Service) DeleteFolder(ctx context.Context, a domain.Actor, nodeID int64, fingerprint string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	a, n, err := s.adminFolder(ctx, s.db, a, nodeID)
 	if err != nil {
 		return err
@@ -288,6 +288,9 @@ func (s *Service) DeleteFolder(ctx context.Context, a domain.Actor, nodeID int64
 func (s *Service) TransferPages(ctx context.Context, a domain.Actor, cmd TransferCommand) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.writable(); err != nil {
+		return err
+	}
 	a, _, err := s.authorize(ctx, s.db, a)
 	if err != nil {
 		return err

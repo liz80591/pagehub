@@ -30,7 +30,10 @@ type Deps struct {
 	// looking up a page and opening a file (§15.5).
 	Mu       *sync.RWMutex
 	AdminURL func() string // admin base URL for the help page link
-	Logger   *slog.Logger
+	// Unavailable reports that disk and DB may disagree; content is then
+	// refused (503) until restart. Checked under the content lock.
+	Unavailable func() bool
+	Logger      *slog.Logger
 }
 
 type handler struct{ Deps }
@@ -71,6 +74,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.Mu.RLock()
+	if h.Unavailable != nil && h.Unavailable() {
+		h.Mu.RUnlock()
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "服務維護中，請稍後再試。", http.StatusServiceUnavailable)
+		return
+	}
 	f, page, redirect, err := h.open(r, prefixes, segs, trailing)
 	h.Mu.RUnlock()
 	switch {

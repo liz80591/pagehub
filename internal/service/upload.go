@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"pagehub/internal/content"
@@ -31,50 +33,104 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
+// admission is one admitted analysis. Its tmp directory id stays registered
+// as in-flight until it is either handed off to an uploads row or released;
+// both happen under admitMu, the same lock the quota check and the sweeper's
+// tmp scan hold, so no interleaving can lose or double-count it.
+type admission struct {
+	s    *Service
+	id   string
+	once sync.Once
+}
+
 // reserve admits one analysis: concurrency, per-user pending count and the
-// total temporary space (counting in-flight work at its worst case).
-func (s *Service) reserve(ctx context.Context, a domain.Actor, countPending bool) (string, func(), error) {
+// total temporary space (actual tmp/operations/trash usage plus worst-case
+// in-flight reservations).
+func (s *Service) reserve(ctx context.Context, a domain.Actor, countPending bool) (*admission, error) {
 	select {
 	case s.sem <- struct{}{}:
 	default:
-		return "", nil, domain.E(domain.CodeServerBusy, "伺服器忙碌中，請稍後再試。")
+		return nil, domain.E(domain.CodeServerBusy, "伺服器忙碌中，請稍後再試。")
 	}
-	releaseSem := func() { <-s.sem }
+	s.admitMu.Lock()
+	defer s.admitMu.Unlock()
+	fail := func(err error) (*admission, error) { <-s.sem; return nil, err }
 
 	var pending int
-	var used int64
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM uploads WHERE user_id = ? AND expires_at > ?`, a.UserID, s.ms()).Scan(&pending)
-	if err == nil {
-		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(json_extract(analysis_json, '$.size_bytes')), 0) FROM uploads`).Scan(&used)
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM uploads WHERE user_id = ? AND expires_at > ?`, a.UserID, s.ms()).Scan(&pending); err != nil {
+		return fail(internal(err))
 	}
-	if err != nil {
-		releaseSem()
-		return "", nil, internal(err)
+	if err := s.step("admit-counted"); err != nil {
+		return fail(err)
 	}
-	s.inflightMu.Lock()
-	defer s.inflightMu.Unlock()
+	var reserved int64
 	for _, f := range s.inflight {
 		if f.user == a.UserID {
 			pending++
 		}
-		used += f.size
+		reserved += f.size
 	}
 	if countPending && pending >= s.cfg.MaxUserUploads {
-		releaseSem()
-		return "", nil, domain.E(domain.CodeUploadQuotaExceeded, "待發佈的上傳太多，請先發佈或等一小時後自動清除。")
+		return fail(domain.E(domain.CodeUploadQuotaExceeded, "待發佈的上傳太多，請先發佈或等一小時後自動清除。"))
 	}
-	if used+s.cfg.Limits.ExpandedBytes > s.cfg.MaxTmpBytes {
-		releaseSem()
-		return "", nil, domain.E(domain.CodeServerBusy, "伺服器暫存空間已滿，請稍後再試。")
+	used, err := s.scratchUsage()
+	if err != nil {
+		return fail(internal(err))
+	}
+	if used+reserved+s.cfg.Limits.ExpandedBytes > s.cfg.MaxTmpBytes {
+		return fail(domain.E(domain.CodeServerBusy, "伺服器暫存空間已滿，請稍後再試。"))
 	}
 	id := newID()
 	s.inflight[id] = inflight{user: a.UserID, size: s.cfg.Limits.ExpandedBytes}
-	return id, func() {
-		s.inflightMu.Lock()
-		delete(s.inflight, id)
-		s.inflightMu.Unlock()
-		releaseSem()
-	}, nil
+	return &admission{s: s, id: id}, nil
+}
+
+// handoff runs fn (which records the upload) and retires the in-flight
+// entry atomically with respect to reserve and the sweeper.
+func (ad *admission) handoff(fn func() error) error {
+	ad.s.admitMu.Lock()
+	defer ad.s.admitMu.Unlock()
+	if err := fn(); err != nil {
+		return err
+	}
+	delete(ad.s.inflight, ad.id)
+	return nil
+}
+
+// release retires the in-flight entry (if still present) and frees the slot.
+func (ad *admission) release() {
+	ad.once.Do(func() {
+		ad.s.admitMu.Lock()
+		delete(ad.s.inflight, ad.id)
+		ad.s.admitMu.Unlock()
+		<-ad.s.sem
+	})
+}
+
+// scratchUsage sums bytes under tmp (excluding in-flight dirs, which are
+// counted by their reservation), operations and trash. Caller holds admitMu.
+func (s *Service) scratchUsage() (int64, error) {
+	var total int64
+	for _, sub := range []string{storage.TmpDir, storage.OperationsDir, storage.TrashDir} {
+		ents, err := os.ReadDir(s.dir(sub))
+		if err != nil {
+			return 0, err
+		}
+		for _, e := range ents {
+			if _, busy := s.inflight[e.Name()]; busy && sub == storage.TmpDir {
+				continue
+			}
+			filepath.WalkDir(s.dir(sub, e.Name()), func(_ string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					if info, err := d.Info(); err == nil {
+						total += info.Size()
+					}
+				}
+				return nil
+			})
+		}
+	}
+	return total, nil
 }
 
 func (s *Service) prepare(dst string, src Source) (*content.Prepared, error) {
@@ -102,15 +158,24 @@ func (s *Service) CreateUpload(ctx context.Context, a domain.Actor, src Source) 
 	if err != nil {
 		return domain.UploadAnalysis{}, err
 	}
-	id, release, err := s.reserve(ctx, a, true)
+	ad, err := s.reserve(ctx, a, true)
 	if err != nil {
 		return domain.UploadAnalysis{}, err
 	}
-	defer release()
-	dst := s.dir(storage.TmpDir, id)
+	defer ad.release()
+	dst := s.dir(storage.TmpDir, ad.id)
 	p, err := s.prepare(dst, src)
 	if err != nil {
 		return domain.UploadAnalysis{}, mapPrepareErr(err)
+	}
+	if err := s.step("upload-prepared"); err != nil {
+		os.RemoveAll(dst)
+		return domain.UploadAnalysis{}, err
+	}
+	// The analysis took a while: re-check the account before recording it.
+	if a, _, err = s.authorize(ctx, s.db, a); err != nil {
+		os.RemoveAll(dst)
+		return domain.UploadAnalysis{}, err
 	}
 	expires := s.now().Add(s.cfg.UploadTTL)
 	b, _ := json.Marshal(p)
@@ -118,12 +183,16 @@ func (s *Service) CreateUpload(ctx context.Context, a domain.Actor, src Source) 
 	if src.Parts != nil {
 		name = "(multiple files)"
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO uploads(id, user_id, original_name, analysis_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, a.UserID, name, string(b), expires.UnixMilli(), s.ms()); err != nil {
+	err = ad.handoff(func() error {
+		_, err := s.db.ExecContext(ctx, `INSERT INTO uploads(id, user_id, original_name, analysis_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			ad.id, a.UserID, name, string(b), expires.UnixMilli(), s.ms())
+		return err
+	})
+	if err != nil {
 		os.RemoveAll(dst)
 		return domain.UploadAnalysis{}, internal(err)
 	}
-	return toAnalysis(id, expires, p), nil
+	return toAnalysis(ad.id, expires, p), nil
 }
 
 func mapPrepareErr(err error) error {

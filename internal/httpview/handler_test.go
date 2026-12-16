@@ -193,3 +193,16 @@ func TestRedirectsAreNotCached(t *testing.T) {
 		}
 	}
 }
+
+func TestUnavailableStopsServingContent(t *testing.T) {
+	f := newFixture(t)
+	broken := true
+	f.h = New(Deps{DB: f.db, SitesDir: f.sites, Mu: &sync.RWMutex{}, Unavailable: func() bool { return broken }})
+	if rec := f.do(t, "GET", "/em/q4/", nil); rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "hello") {
+		t.Fatalf("broken store served content: %d", rec.Code)
+	}
+	broken = false
+	if rec := f.do(t, "GET", "/em/q4/", nil); rec.Code != 200 {
+		t.Fatalf("healthy: %d", rec.Code)
+	}
+}

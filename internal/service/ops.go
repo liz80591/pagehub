@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"syscall"
 
 	"pagehub/internal/domain"
 	"pagehub/internal/storage"
@@ -32,22 +33,41 @@ func (s *Service) trashDir(id int64) string {
 func (s *Service) newDir(id int64) string { return s.opDir(id) + "/new" }
 func (s *Service) oldDir(id int64) string { return s.trashDir(id) + "/old" }
 
-func (s *Service) insertOp(ctx context.Context, op *fsOp) error {
+// insertOp persists the operation in one transaction. It reports started
+// when the row may exist (so the caller must roll back or recover it).
+func (s *Service) insertOp(ctx context.Context, op *fsOp) (started bool, err error) {
 	created, _ := json.Marshal(op.Created)
 	if op.Created == nil {
 		created = []byte("[]")
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO fs_operations(kind, target_path, had_old, created_ancestors_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO fs_operations(kind, target_path, had_old, created_ancestors_json, created_at) VALUES (?, ?, ?, ?, ?)`,
 		op.Kind, op.Target, op.HadOld, string(created), s.ms())
 	if err != nil {
-		return err
+		return false, err
 	}
 	if op.ID, err = res.LastInsertId(); err != nil {
-		return err
+		return false, err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE fs_operations SET new_dir = ?, old_dir = ? WHERE id = ?`,
-		fmt.Sprintf("%s/%d/new", storage.OperationsDir, op.ID), fmt.Sprintf("%s/%d/old", storage.TrashDir, op.ID), op.ID)
-	return err
+	if err := s.step("op-insert"); err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE fs_operations SET new_dir = ?, old_dir = ? WHERE id = ?`,
+		fmt.Sprintf("%s/%d/new", storage.OperationsDir, op.ID), fmt.Sprintf("%s/%d/old", storage.TrashDir, op.ID), op.ID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		var n int
+		if qerr := s.db.QueryRowContext(ctx, `SELECT count(*) FROM fs_operations WHERE id = ?`, op.ID).Scan(&n); qerr != nil || n != 0 {
+			return true, err
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Service) loadOps(ctx context.Context) ([]fsOp, error) {
@@ -79,9 +99,13 @@ func (e undecidableError) Error() string { return "commit outcome unknown: " + e
 // then one transaction that applies the business change and deletes the
 // operation row. Failure before commit rolls the disk back; a failed
 // rollback or an undecidable commit marks the service broken.
-func (s *Service) runOp(ctx context.Context, op *fsOp, fsSteps func(op *fsOp) error, dbSteps func(tx *sql.Tx) error) error {
-	if err := s.insertOp(ctx, op); err != nil {
-		return internal(err)
+//
+// The caller holds s.mu. Once started, the protocol runs to completion even if
+// the request is cancelled: a half-finished operation is worse than a slow one.
+func (s *Service) runOp(ctx context.Context, op *fsOp, fsSteps func(op *fsOp) error, dbSteps func(ctx context.Context, tx *sql.Tx) error) error {
+	ctx = context.WithoutCancel(ctx)
+	if err := s.writable(); err != nil {
+		return err
 	}
 	fail := func(err error) error {
 		if errors.Is(err, errCrash) {
@@ -90,6 +114,12 @@ func (s *Service) runOp(ctx context.Context, op *fsOp, fsSteps func(op *fsOp) er
 		if rerr := s.recoverOp(ctx, *op); rerr != nil {
 			s.fatal(fmt.Errorf("rollback of operation %d failed: %w (after: %v)", op.ID, rerr, err))
 			return internal(err)
+		}
+		return mapErr(err)
+	}
+	if started, err := s.insertOp(ctx, op); err != nil {
+		if started {
+			return fail(err)
 		}
 		return mapErr(err)
 	}
@@ -103,7 +133,7 @@ func (s *Service) runOp(ctx context.Context, op *fsOp, fsSteps func(op *fsOp) er
 	if err != nil {
 		return fail(err)
 	}
-	if err := dbSteps(tx); err != nil {
+	if err := dbSteps(ctx, tx); err != nil {
 		tx.Rollback()
 		return fail(err)
 	}
@@ -115,7 +145,11 @@ func (s *Service) runOp(ctx context.Context, op *fsOp, fsSteps func(op *fsOp) er
 		tx.Rollback()
 		return fail(err)
 	}
-	if err := tx.Commit(); err != nil {
+	err = tx.Commit()
+	if herr := s.step("commit-result"); err == nil && herr != nil {
+		err = herr // simulates a lost acknowledgement of a commit that happened
+	}
+	if err != nil {
 		tx.Rollback()
 		var n int
 		if qerr := s.db.QueryRowContext(ctx, `SELECT count(*) FROM fs_operations WHERE id = ?`, op.ID).Scan(&n); qerr != nil {
@@ -142,6 +176,9 @@ func mapErr(err error) error {
 	var ae *domain.AppError
 	if errors.As(err, &ae) {
 		return err
+	}
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return &domain.AppError{Code: domain.CodeStorageUnavailable, Message: "伺服器磁碟空間不足，請通知管理者。", Err: err}
 	}
 	return internal(err)
 }

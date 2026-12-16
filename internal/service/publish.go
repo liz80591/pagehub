@@ -53,11 +53,11 @@ func validateTarget(st pathState, cmd PublishCommand) error {
 
 // Publish publishes a prepared upload (two-step web flow).
 func (s *Service) Publish(ctx context.Context, a domain.Actor, cmd PublishCommand) (domain.PublishResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return domain.PublishResult{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	a, _, err := s.authorize(ctx, s.db, a)
 	if err != nil {
 		return domain.PublishResult{}, err
@@ -90,12 +90,12 @@ func (s *Service) PublishDirect(ctx context.Context, a domain.Actor, src Source,
 	if err := validateTarget(st, cmd); err != nil {
 		return domain.PublishResult{}, err
 	}
-	id, release, err := s.reserve(ctx, a, false)
+	ad, err := s.reserve(ctx, a, false)
 	if err != nil {
 		return domain.PublishResult{}, err
 	}
-	defer release()
-	dst := s.dir(storage.TmpDir, id)
+	defer ad.release()
+	dst := s.dir(storage.TmpDir, ad.id)
 	defer os.RemoveAll(dst) // no-op once moved into sites/
 	prep, err := s.prepare(dst, src)
 	if err != nil {
@@ -104,16 +104,27 @@ func (s *Service) PublishDirect(ctx context.Context, a domain.Actor, src Source,
 	if _, _, err := prep.ChooseEntry(cmd.Entry); err != nil {
 		return domain.PublishResult{}, err
 	}
+	if err := s.step("direct-prepared"); err != nil {
+		return domain.PublishResult{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cmd.UploadID = ""
 	return s.commitPublish(ctx, a, dst, prep, cmd)
 }
 
-// commitPublish runs §15.2 steps 2–6. Caller holds s.mu and has authorized a.
+// commitPublish runs §15.2 steps 2–6. The caller holds s.mu; the actor is
+// re-validated here, under the lock, whatever the caller checked earlier.
 func (s *Service) commitPublish(ctx context.Context, a domain.Actor, src string, prep *content.Prepared, cmd PublishCommand) (domain.PublishResult, error) {
 	start := time.Now()
 	defer func() { s.log.Debug("publish lock held", "ms", time.Since(start).Milliseconds()) }()
+	if err := s.writable(); err != nil {
+		return domain.PublishResult{}, err
+	}
+	a, _, err := s.authorize(ctx, s.db, a)
+	if err != nil {
+		return domain.PublishResult{}, err
+	}
 
 	st, err := s.evalPath(ctx, s.db, a, cmd.Path)
 	if err != nil {
@@ -179,7 +190,7 @@ func (s *Service) commitPublish(ctx context.Context, a domain.Actor, src string,
 			return err
 		}
 		return s.step("move-target")
-	}, func(tx *sql.Tx) error {
+	}, func(ctx context.Context, tx *sql.Tx) error {
 		now := s.ms()
 		if err := insertFolders(ctx, tx, st.missing, a.UserID, now); err != nil {
 			return err

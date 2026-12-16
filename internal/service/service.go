@@ -50,8 +50,10 @@ type Service struct {
 	sem    chan struct{}
 	broken atomic.Bool
 
-	inflightMu sync.Mutex
-	inflight   map[string]inflight // tmp dirs being prepared, keyed by id
+	// admitMu guards inflight, upload admission/handoff and the sweeper's tmp
+	// scan (Codex M1b review).
+	admitMu  sync.Mutex
+	inflight map[string]inflight // tmp dirs being prepared, keyed by id
 
 	hook func(step string) error // fault injection (tests)
 }
@@ -222,3 +224,7 @@ func exists(p string) (bool, error) {
 	}
 	return false, err
 }
+
+// Broken reports that the content store may be inconsistent; the view port
+// must stop serving content and writes are refused until restart.
+func (s *Service) Broken() bool { return s.broken.Load() }

@@ -110,7 +110,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	}
 	adminPort := port(adminLn.Addr())
 	vh := http.Handler(httpview.New(httpview.Deps{
-		DB: db, SitesDir: filepath.Join(c.DataDir, storage.SitesDir), Mu: &contentMu, Logger: log,
+		DB: db, SitesDir: filepath.Join(c.DataDir, storage.SitesDir), Mu: &contentMu, Logger: log, Unavailable: svc.Broken,
 		AdminURL: func() string { return "http://" + net.JoinHostPort(hosts.Host(), adminPort) + "/" },
 	}))
 	ah := http.Handler(httpadmin.New())

@@ -48,6 +48,9 @@ func (s *Service) recoverOp(ctx context.Context, op fsOp) error {
 
 	switch op.Kind {
 	case "publish":
+		if !op.HadOld && oe {
+			return illegal(op, "old content in trash for a new publish")
+		}
 		if op.HadOld {
 			switch {
 			case oe && te && ne:
@@ -80,6 +83,9 @@ func (s *Service) recoverOp(ctx context.Context, op fsOp) error {
 			return err
 		}
 	case "delete", "folder_delete":
+		if ne {
+			return illegal(op, "staged new content for a delete")
+		}
 		switch {
 		case oe && !te:
 			if err := renameSynced(old, target); err != nil {
@@ -93,6 +99,9 @@ func (s *Service) recoverOp(ctx context.Context, op fsOp) error {
 			return illegal(op, "expected exactly one of trash/old and target")
 		}
 	case "folder_create":
+		if oe || ne {
+			return illegal(op, "staged content for a folder creation")
+		}
 		if err := s.removeCreated(op); err != nil {
 			return err
 		}
@@ -163,30 +172,6 @@ func (s *Service) Sweep(ctx context.Context) error {
 }
 
 func (s *Service) sweepLocked(ctx context.Context) error {
-	// Expired uploads.
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM uploads WHERE expires_at <= ?`, s.ms())
-	if err != nil {
-		return err
-	}
-	var expired []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		expired = append(expired, id)
-	}
-	rows.Close()
-	for _, id := range expired {
-		if err := os.RemoveAll(s.dir(storage.TmpDir, id)); err != nil {
-			return err
-		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, id); err != nil {
-			return err
-		}
-	}
-
 	ops, err := s.loadOps(ctx)
 	if err != nil {
 		return err
@@ -201,25 +186,52 @@ func (s *Service) sweepLocked(ctx context.Context) error {
 		}
 	}
 
-	active := map[string]bool{}
-	rows, err = s.db.QueryContext(ctx, `SELECT id FROM uploads`)
+	// Uploads: admission, handoff and this scan all hold admitMu, so the
+	// listing, the in-flight set and the directory scan are one snapshot.
+	s.admitMu.Lock()
+	defer s.admitMu.Unlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT id, expires_at FROM uploads`)
 	if err != nil {
 		return err
 	}
+	active := map[string]bool{}
+	var expired []string
+	now := s.ms()
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var exp int64
+		if err := rows.Scan(&id, &exp); err != nil {
 			rows.Close()
 			return err
 		}
-		active[id] = true
+		if exp <= now {
+			expired = append(expired, id)
+		} else {
+			active[id] = true
+		}
+		if err := s.step("sweep-row"); err != nil {
+			rows.Close()
+			return err
+		}
 	}
 	rows.Close()
-	s.inflightMu.Lock()
+	if err := rows.Err(); err != nil {
+		return err // never act on a partial listing
+	}
+	if err := s.step("sweep-listed"); err != nil {
+		return err
+	}
 	for id := range s.inflight {
 		active[id] = true
 	}
-	s.inflightMu.Unlock()
+	for _, id := range expired {
+		if err := os.RemoveAll(s.dir(storage.TmpDir, id)); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
 	return s.removeUnless(storage.TmpDir, func(name string) bool { return active[name] })
 }
 
