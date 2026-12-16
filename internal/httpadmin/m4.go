@@ -80,7 +80,9 @@ func (s *server) renderAI(w http.ResponseWriter, r *http.Request, status int, ne
 	s.render(w, r, status, "ai", p)
 }
 
-func (s *server) aiPage(w http.ResponseWriter, r *http.Request) { s.renderAI(w, r, http.StatusOK, "", "") }
+func (s *server) aiPage(w http.ResponseWriter, r *http.Request) {
+	s.renderAI(w, r, http.StatusOK, "", "")
+}
 
 // createToken shows the new token in this response only (§10.1).
 func (s *server) createToken(w http.ResponseWriter, r *http.Request) {
