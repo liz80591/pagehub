@@ -24,7 +24,11 @@
         <h3><span class="num">2</span>產生 token</h3>
         {{with .Data.NewToken}}<div class="note warn" style="margin:0 0 12px">✓ 新 token（只顯示這一次，請現在複製）：
           <div class="secret"><span>{{.}}</span><span class="spacer"></span><button class="btn sm" type="button" data-copy="{{.}}">複製</button></div>
-          <div style="margin-top:6px">第一次說「發佈到 pagehub」時，Claude 會請你貼上。</div></div>{{end}}
+          <div style="margin-top:8px">接著在<b>你自己的終端機</b>執行下面的指令，貼上 token 後按 Enter（不會顯示，也不會進到 AI 對話裡）：</div>
+          <pre class="cmd" data-pane="bash" style="margin-top:6px">{{$.Data.SetupBash}}</pre>
+          <pre class="cmd hidden" data-pane="ps" style="margin-top:6px">{{$.Data.SetupPS}}</pre>
+          <div class="row" style="margin-top:6px"><button type="button" class="btn sm" data-copy="{{$.Data.SetupBash}}" data-copy-bash="{{$.Data.SetupBash}}" data-copy-ps="{{$.Data.SetupPS}}">複製設定指令</button><span class="path">切換上方 macOS / Windows 分頁可換成對應指令</span></div>
+        </div>{{end}}
         {{if .Data.Tokens}}<table style="margin-bottom:12px">
           <thead><tr><th>名稱</th><th>建立</th><th>最後使用</th><th></th></tr></thead>
           <tbody>{{range .Data.Tokens}}<tr><td>{{.Name}}</td><td><time datetime="{{iso .CreatedAt}}">{{iso .CreatedAt}}</time></td>

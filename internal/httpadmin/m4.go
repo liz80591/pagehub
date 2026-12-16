@@ -44,6 +44,8 @@ func (s *server) skillZip(w http.ResponseWriter, r *http.Request) {
 
 type aiData struct {
 	AdminURL    string
+	SetupBash   string
+	SetupPS     string
 	InstallBash string
 	InstallPS   string
 	Version     string
@@ -56,7 +58,18 @@ type aiData struct {
 func installCommands(adminURL string) (bash, ps string) {
 	zipURL := adminURL + "skill/pagehub-publish.zip"
 	bash = fmt.Sprintf(`t=$(mktemp -t pagehub-skill.XXXXXX) && curl --fail -sS -o "$t" "%s" && unzip -tq "$t" >/dev/null && mkdir -p ~/.claude/skills && unzip -oq "$t" -d ~/.claude/skills && rm -f "$t" && echo "已安裝到 ~/.claude/skills/pagehub-publish"`, zipURL)
-	ps = fmt.Sprintf(`$t = Join-Path $env:TEMP ("pagehub-skill-" + [guid]::NewGuid() + ".zip"); curl.exe --fail -sS -o $t "%s"; if ($LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null; Expand-Archive -Path $t -DestinationPath "$HOME\.claude\skills" -Force; Remove-Item $t; "已安裝到 $HOME\.claude\skills\pagehub-publish" }`, zipURL)
+	// Every step must succeed before the success message; temp files are
+	// removed in finally (Codex M4: Windows PowerShell continues after
+	// non-terminating errors by default).
+	ps = fmt.Sprintf(`$t = Join-Path $env:TEMP ("pagehub-skill-" + [guid]::NewGuid()); $z = "$t.zip"; try { curl.exe --fail -sS -o $z "%s"; if ($LASTEXITCODE -ne 0) { throw "下載失敗（curl $LASTEXITCODE）" }; Expand-Archive -LiteralPath $z -DestinationPath $t -Force -ErrorAction Stop; $md = Join-Path $t "pagehub-publish\SKILL.md"; if (-not (Test-Path -LiteralPath $md)) { throw "zip 內容不正確" }; $dst = Join-Path $HOME ".claude\skills\pagehub-publish"; New-Item -ItemType Directory -Force -Path $dst -ErrorAction Stop | Out-Null; Copy-Item -LiteralPath $md -Destination $dst -Force -ErrorAction Stop; "已安裝到 $dst" } finally { Remove-Item -LiteralPath $z, $t -Recurse -Force -ErrorAction SilentlyContinue }`, zipURL)
+	return
+}
+
+// setupCommands write the config file after prompting for the token, so the
+// token never passes through the AI conversation (Codex M4).
+func setupCommands(adminURL string) (bash, ps string) {
+	bash = fmt.Sprintf(`mkdir -p ~/.config/pagehub && read -rsp 'pagehub token: ' T && echo && (umask 077 && printf '{"server":"%%s","token":"%%s"}\n' "%s" "$T" > ~/.config/pagehub/config) && chmod 600 ~/.config/pagehub/config; unset T`, adminURL)
+	ps = fmt.Sprintf(`$s = Read-Host 'pagehub token' -AsSecureString; $t = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)); New-Item -ItemType Directory -Force "$HOME\.config\pagehub" | Out-Null; [IO.File]::WriteAllText("$HOME\.config\pagehub\config", (@{ server = "%s"; token = $t } | ConvertTo-Json -Compress)); Remove-Variable s, t`, adminURL)
 	return
 }
 
@@ -75,7 +88,8 @@ func (s *server) renderAI(w http.ResponseWriter, r *http.Request, status int, ne
 	p := s.page(r, "AI 發佈", "ai")
 	p.Flash = aiMessages[r.URL.Query().Get("m")]
 	p.Error = errMsg
-	p.Data = aiData{AdminURL: info.AdminURL, InstallBash: bash, InstallPS: ps, Version: s.Version, Date: web.BuildDate,
+	sb, sp := setupCommands(info.AdminURL)
+	p.Data = aiData{AdminURL: info.AdminURL, InstallBash: bash, InstallPS: ps, SetupBash: sb, SetupPS: sp, Version: s.Version, Date: web.BuildDate,
 		Skill: string(web.SkillMarkdown(info)), Tokens: tokens, NewToken: newToken}
 	s.render(w, r, status, "ai", p)
 }

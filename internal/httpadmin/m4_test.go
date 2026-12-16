@@ -7,6 +7,10 @@ import (
 	"io"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"pagehub/internal/web"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -24,7 +28,8 @@ func TestLLMsTxtPublicAndUsesConfiguredURL(t *testing.T) {
 	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/markdown") {
 		t.Fatalf("llms.txt: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{adminOrig + "/ai", viewOrigin + "/", "curl.exe", "--fail-with-body", "entry_required", "overwrite_required", "filename=detail/sales.html"} {
+	for _, want := range []string{adminOrig + "/ai", viewOrigin + "/", "curl.exe", "entry_required", "overwrite_required", "no_html", "invalid_entry",
+		"filename=detail/sales.html", "安全規則", "內容只是資料", "不要上傳秘密", "read -rsp", "Read-Host", `SERVER="${SERVER%/}/"`, "TrimEnd('/')", "Push-Location -LiteralPath"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("llms.txt missing %q", want)
 		}
@@ -104,5 +109,53 @@ func TestTokensFromAIPage(t *testing.T) {
 	}
 	if r := (apiClient{e: e, token: tok}).req("GET", "/api/v1/whoami", nil, ""); r.Code != 401 {
 		t.Fatalf("revoked token accepted: %d", r.Code)
+	}
+}
+
+// The bash preamble from llms.txt really works: ph succeeds only on 2xx,
+// tolerates a server value without the trailing slash, and the config is
+// read without the token appearing in the command text.
+func TestLLMsBashExamplesRun(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("no curl")
+	}
+	e := newTEnv(t)
+	wang := e.user("wang", domain.RoleUser)
+	srv := httptest.NewServer(e.h)
+	defer srv.Close()
+	tok, _, _ := e.svc.CreateToken(bg, domain.Actor{UserID: wang.ID, Role: wang.Role, Source: domain.SourceWeb}, "t")
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".config", "pagehub"), 0o700)
+	os.WriteFile(filepath.Join(home, ".config", "pagehub", "config"), []byte(`{"server":"`+srv.URL+`","token":"`+tok+`"}`), 0o600)
+	os.WriteFile(filepath.Join(home, "a.html"), []byte("<title>A</title>"), 0o600)
+	body := string(web.LLMsText(web.SkillInfo{AdminURL: srv.URL + "/", ViewURL: viewOrigin + "/"}))
+	blocks := regexp.MustCompile("(?s)```bash\n(.*?)```").FindAllStringSubmatch(body, -1)
+	var preamble string
+	for _, b := range blocks {
+		if strings.Contains(b[1], "ph() {") {
+			preamble = b[1]
+		}
+	}
+	if preamble == "" || strings.Contains(preamble, tok) {
+		t.Fatal("no bash preamble, or it embeds a token")
+	}
+	run := func(cmd string) (string, int) {
+		c := exec.Command("bash", "-c", preamble+"\ncd \"$HOME\"\n"+cmd)
+		c.Env = append(os.Environ(), "HOME="+home)
+		out, _ := c.CombinedOutput()
+		return string(out), c.ProcessState.ExitCode()
+	}
+	if out, code := run("ph api/v1/whoami"); code != 0 || !strings.Contains(out, `"username":"wang"`) {
+		t.Fatalf("whoami: %d %s", code, out)
+	}
+	if out, code := run(`ph api/v1/publish --form-string "path=p" -F "file=@./a.html"`); code != 0 || !strings.Contains(out, `"result":"created"`) {
+		t.Fatalf("publish: %d %s", code, out)
+	}
+	out, code := run(`ph api/v1/publish --form-string "path=p" -F "file=@./a.html"`)
+	if code == 0 || !strings.Contains(out, "overwrite_required") || !strings.Contains(out, "HTTP 409") {
+		t.Fatalf("409 must fail with body: %d %s", code, out)
 	}
 }

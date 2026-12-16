@@ -12,7 +12,8 @@ BASE        ?= $(shell git rev-list --max-parents=0 HEAD 2>/dev/null)
 BIN      := bin/pagehub
 PKG      := ./cmd/pagehub
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS  := -s -w -X main.version=$(VERSION)
+BUILD_DATE := $(shell git log -1 --format=%cd --date=short 2>/dev/null || date +%Y-%m-%d)
+LDFLAGS  := -s -w -X main.version=$(VERSION) -X pagehub/internal/web.BuildDate=$(BUILD_DATE)
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 SERVE_FLAGS = --data-dir "$(DATA_DIR)" --view-addr "$(VIEW_ADDR)" --admin-addr "$(ADMIN_ADDR)" \

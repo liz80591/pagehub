@@ -24,9 +24,10 @@ type SkillInfo struct {
 	Date     string
 }
 
-// BuildDate is the date shown as the skill's update date (set at startup
-// from build metadata or the binary's start).
-var BuildDate = time.Now().Format("2006-01-02")
+// BuildDate is the skill's update date, injected at build time:
+// -ldflags "-X pagehub/internal/web.BuildDate=2026-12-16". Development
+// builds show "開發版" rather than a misleading restart date.
+var BuildDate = "開發版"
 
 func render(t *template.Template, info SkillInfo) []byte {
 	if info.Date == "" {
