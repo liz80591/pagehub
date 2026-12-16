@@ -91,8 +91,9 @@ func TestBackupCommand(t *testing.T) {
 	var out, errb strings.Builder
 	dir := t.TempDir()
 	dest := t.TempDir() + "/bk"
-	if c := run([]string{"backup", dest, "--data-dir", dir}, &out, &errb); c != 0 || !strings.Contains(out.String(), "備份完成") {
-		t.Fatalf("backup: %d %s", c, errb.String())
+	// A data dir without a database (typo) must not "succeed" (Codex M5).
+	if c := run([]string{"backup", dest, "--data-dir", dir}, &out, &errb); c != 1 || !strings.Contains(errb.String(), "沒有 pagehub 資料庫") {
+		t.Fatalf("empty source: %d %s", c, errb.String())
 	}
 	if c := run([]string{"backup"}, &out, &errb); c != 2 {
 		t.Fatalf("usage: %d", c)

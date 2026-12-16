@@ -20,7 +20,7 @@ make run                        # 開 http://<本機IP>:8766/ 登入
 ## 部署到公司主機
 
 1. 編譯（或從 `make release` 的 `dist/` 取對應平台的檔案）：`make build`
-2. 先看會做什麼：`make install-dry PUBLIC_HOST=10.0.0.8`
+2. 先看會做什麼（不需 sudo、帳號還沒建也可以）：`make install-dry PUBLIC_HOST=10.0.0.8 USER_ACCOUNT=pagehub`
 3. **Linux**：建立服務帳號再安裝
    ```bash
    sudo useradd --system --home-dir /srv/pagehub --shell /usr/sbin/nologin pagehub
@@ -30,9 +30,17 @@ make run                        # 開 http://<本機IP>:8766/ 登入
    ```bash
    sudo bin/pagehub install --public-host 10.0.0.8
    ```
-4. 建立第一個管理者（以服務帳號執行，檔案擁有者才會正確）：
+4. 建立第一個管理者。服務執行中會鎖住資料目錄，所以先停、建立、再啟動；以服務帳號執行，檔案擁有者才正確：
    ```bash
+   # Linux
+   sudo systemctl stop pagehub
    sudo -u pagehub /usr/local/bin/pagehub admin create boss --data-dir /srv/pagehub
+   sudo systemctl start pagehub
+
+   # macOS（<你> 換成安裝時的服務帳號，預設是執行 sudo 的帳號）
+   sudo launchctl bootout system/local.pagehub
+   sudo -u <你> /usr/local/bin/pagehub admin create boss --data-dir /usr/local/var/pagehub
+   sudo launchctl bootstrap system /Library/LaunchDaemons/local.pagehub.plist
    ```
 5. 防火牆放行 8765、8766 入站。
 
@@ -40,17 +48,21 @@ make run                        # 開 http://<本機IP>:8766/ 登入
 
 **macOS 注意**：關閉自動睡眠；若開了防火牆，到 系統設定 → 網路 → 防火牆 → 選項 允許 `/usr/local/bin/pagehub` 接受連入。
 
+資料目錄只能含英數字與 `. _ - /`；Linux 不可放在 `/home`、`/root` 底下（服務沙箱看不到）。重新執行 `install` 會先停服、更新執行檔與設定，再重新啟動。
+
 `--public-host` 是分享網址用的 IP 或主機名稱；不給時自動偵測內網 IPv4（多張網卡時會在 log 警告，建議明確指定）。
 
 移除開機啟動：`sudo pagehub uninstall`（資料、執行檔、log 都保留）。
 
 ## 日常維運
 
+下表以 Linux 為例（服務帳號 `pagehub`、資料 `/srv/pagehub`）；macOS 把帳號換成安裝時的服務帳號、資料目錄換成 `/usr/local/var/pagehub`，停／啟用下表的 launchctl 指令。
+
 | 事情 | 做法 |
 |---|---|
 | 看 log | Linux `journalctl -u pagehub -f`；macOS `/usr/local/var/log/pagehub.log` |
-| 管理者忘記密碼 | 停服後 `sudo -u pagehub pagehub admin set-password boss --data-dir /srv/pagehub`，再啟動 |
-| 備份 | 停服 → `sudo -u pagehub pagehub backup /backup/pagehub-20261216 --data-dir /srv/pagehub` → 啟動 |
+| 管理者忘記密碼 | 停服 → `sudo -u pagehub /usr/local/bin/pagehub admin set-password boss --data-dir /srv/pagehub` → 啟動 |
+| 備份 | 停服 → `sudo -u pagehub /usr/local/bin/pagehub backup /backup/pagehub-20261216 --data-dir /srv/pagehub` → 啟動 |
 | 停／啟服務 | Linux `sudo systemctl stop|start pagehub`；macOS `sudo launchctl bootout system/local.pagehub`／`sudo launchctl bootstrap system /Library/LaunchDaemons/local.pagehub.plist` |
 | 換 IP | 改 `--public-host` 後重新 `install`；同仁改 `~/.config/pagehub/config` 的 `server` 或重新下載 skill |
 
@@ -61,7 +73,7 @@ make run                        # 開 http://<本機IP>:8766/ 登入
 1. 停服。
 2. 把原資料目錄改名保留（不要直接刪）。
 3. 建立新的資料目錄，放入備份的 `pagehub.db` 與 `sites/`。
-4. 修正擁有者與權限：`sudo chown -R pagehub: /srv/pagehub && sudo chmod 700 /srv/pagehub && sudo chmod 600 /srv/pagehub/pagehub.db`（macOS 換成服務帳號）。
+4. 修正擁有者與權限：Linux `sudo chown -R pagehub: /srv/pagehub && sudo chmod 700 /srv/pagehub && sudo chmod 600 /srv/pagehub/pagehub.db`；macOS 把 `pagehub:` 換成 `<服務帳號>:`、路徑換成 `/usr/local/var/pagehub`。
 5. 啟動，登入確認頁面都在、網址能開。
 
 ## AI 發佈（Claude Code）

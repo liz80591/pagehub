@@ -85,7 +85,7 @@ review: ## 請 Codex 唯讀審查 BASE..HEAD 的變更（例：make review BASE=
 ## ── 部署（在部署機上執行）────────────────────────────
 
 install-dry: build ## 只列出 install 會做什麼，不變更系統
-	$(BIN) install --dry-run $(if $(PUBLIC_HOST),--public-host "$(PUBLIC_HOST)")
+	$(BIN) install --dry-run $(if $(USER_ACCOUNT),--user "$(USER_ACCOUNT)") $(if $(PUBLIC_HOST),--public-host "$(PUBLIC_HOST)")
 
 install: build ## 安裝成開機自動啟動服務（systemd / launchd，需 sudo；USER_ACCOUNT= 指定服務帳號）
 	sudo $(BIN) install $(if $(USER_ACCOUNT),--user "$(USER_ACCOUNT)") $(if $(PUBLIC_HOST),--public-host "$(PUBLIC_HOST)")

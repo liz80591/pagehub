@@ -13,14 +13,14 @@ import (
 	"testing"
 )
 
-var opts = Options{DataDir: "/srv/page hub", ViewAddr: ":8765", AdminAddr: ":8766", PublicHost: "10.0.0.8", User: "pagehub"}
+var opts = Options{DataDir: "/srv/page-hub", ViewAddr: ":8765", AdminAddr: ":8766", PublicHost: "10.0.0.8", User: "pagehub"}
 
 func TestSystemdUnit(t *testing.T) {
 	u := SystemdUnit(opts)
 	for _, want := range []string{
 		"User=pagehub\n",
-		`ExecStart=/usr/local/bin/pagehub serve --data-dir "/srv/page hub" --view-addr :8765 --admin-addr :8766 --public-host 10.0.0.8` + "\n",
-		"Restart=on-failure", `ReadWritePaths="/srv/page hub"`, "ProtectSystem=strict", "NoNewPrivileges=true",
+		`ExecStart=/usr/local/bin/pagehub serve --data-dir /srv/page-hub --view-addr :8765 --admin-addr :8766 --public-host 10.0.0.8` + "\n",
+		"Restart=on-failure", "ReadWritePaths=/srv/page-hub", "ProtectSystem=strict", "NoNewPrivileges=true",
 		"WantedBy=multi-user.target", "After=network-online.target",
 	} {
 		if !strings.Contains(u, want) {
@@ -107,7 +107,7 @@ func TestInstallLinux(t *testing.T) {
 	if st, err := os.Stat(in.path(opts.DataDir)); err != nil || st.Mode().Perm() != 0o700 || !f.chowns[in.path(opts.DataDir)] {
 		t.Fatalf("data dir: %v %v", st, err)
 	}
-	if strings.Join(f.cmds, ";") != "systemctl daemon-reload;systemctl enable --now pagehub.service" {
+	if strings.Join(f.cmds, ";") != "systemctl stop pagehub.service;systemctl daemon-reload;systemctl enable pagehub.service;systemctl restart pagehub.service" {
 		t.Fatalf("cmds = %v", f.cmds)
 	}
 	if !strings.Contains(out.String(), "sudo -u pagehub /usr/local/bin/pagehub admin create") {
@@ -168,7 +168,7 @@ func TestDryRunTouchesNothing(t *testing.T) {
 	if len(ents) != 0 || len(f.cmds) != 0 || len(f.chowns) != 0 {
 		t.Fatalf("dry run changed things: %v %v", ents, f.cmds)
 	}
-	if !strings.Contains(out.String(), "systemctl enable --now pagehub.service") || !strings.Contains(out.String(), UnitPath) {
+	if !strings.Contains(out.String(), "systemctl restart pagehub.service") || !strings.Contains(out.String(), UnitPath) {
 		t.Fatalf("dry run output: %s", out)
 	}
 }
@@ -204,6 +204,15 @@ func TestUninstallKeepsData(t *testing.T) {
 		}
 		if goos == "darwin" && strings.Join(f.cmds, ";") != "launchctl bootout system/local.pagehub" {
 			t.Fatalf("cmds = %v", f.cmds)
+		}
+	}
+}
+
+func TestInstallRefusesUnsafeDataDirs(t *testing.T) {
+	for _, d := range []string{"/srv/ph$prod", "/srv/my data", "/home/pagehub/data"} {
+		in, _, _ := newInstaller(t, "linux", 0)
+		if err := in.Install(Options{DataDir: d, User: "pagehub"}); err == nil {
+			t.Errorf("%q accepted", d)
 		}
 	}
 }

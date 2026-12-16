@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -178,11 +179,36 @@ func DefaultUser(goos string) string {
 
 var errNotRoot = errors.New("需要系統管理員權限：請用 sudo 執行（或加 --dry-run 只看會做什麼）")
 
+var safeDataDir = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+
+// checkDataDir refuses paths the service definition cannot express or the
+// sandbox would hide (Codex M5: systemd escaping, ProtectHome).
+func (in *Installer) checkDataDir(dir string) error {
+	if !safeDataDir.MatchString(dir) {
+		return fmt.Errorf("資料目錄 %q 只能含英數字與 . _ - /（服務設定檔無法安全表示其他字元）", dir)
+	}
+	if in.GOOS == "linux" {
+		for _, p := range []string{"/home", "/root", "/run/user"} {
+			if dir == p || strings.HasPrefix(dir, p+"/") {
+				return fmt.Errorf("資料目錄不能放在 %s 底下（服務啟用了 ProtectHome，會讀不到）；建議 /srv/pagehub", p)
+			}
+		}
+	}
+	return nil
+}
+
 func (in *Installer) checkUser(o Options) (int, int, error) {
+	if in.DryRun && o.User == "" {
+		return -1, -1, nil // preview only: account not chosen yet
+	}
 	if o.User == "" || o.User == "root" {
 		return 0, 0, errors.New("請用 --user 指定服務要用哪個帳號執行（不可用 root）")
 	}
 	uid, gid, err := in.Lookup(o.User)
+	if err != nil && in.DryRun {
+		in.say("（注意：帳號 %q 還不存在，實際安裝前要先建立）", o.User)
+		return -1, -1, nil
+	}
 	if err != nil {
 		hint := ""
 		if in.GOOS == "linux" {
@@ -235,19 +261,40 @@ func (in *Installer) Install(o Options) error {
 	if in.EUID != 0 && !in.DryRun {
 		return errNotRoot
 	}
-	uid, gid, err := in.checkUser(o)
-	if err != nil {
+	if err := in.checkDataDir(o.DataDir); err != nil {
 		return err
 	}
 	if in.DryRun {
 		in.say("（--dry-run：以下只列出會做的事，不會變更系統）")
+	}
+	uid, gid, err := in.checkUser(o)
+	if err != nil {
+		return err
+	}
+	if o.User == "" {
+		o.User = "<服務帳號>"
+	}
+	// Stop a previous install first so the new binary and settings take
+	// effect, and the running binary is never overwritten in place.
+	if in.GOOS == "linux" {
+		in.Run2("systemctl", "stop", "pagehub.service")
+	} else {
+		in.Run2("launchctl", "bootout", "system/"+LaunchdLabel)
 	}
 	if err := in.copyBinary(); err != nil {
 		return fmt.Errorf("安裝執行檔：%w", err)
 	}
 	in.say("  建立資料目錄 %s（擁有者 %s，權限 700）", o.DataDir, o.User)
 	if !in.DryRun {
-		if err := os.MkdirAll(in.path(o.DataDir), 0o700); err != nil {
+		// New parents must stay traversable by the service account; only
+		// the data directory itself is private to it.
+		if err := os.MkdirAll(filepath.Dir(in.path(o.DataDir)), 0o755); err != nil {
+			return err
+		}
+		if err := os.Mkdir(in.path(o.DataDir), 0o700); err != nil && !os.IsExist(err) {
+			return err
+		}
+		if err := os.Chmod(in.path(o.DataDir), 0o700); err != nil {
 			return err
 		}
 		if err := chownTree(in.path(o.DataDir), uid, gid, in.Chown); err != nil {
@@ -262,7 +309,10 @@ func (in *Installer) Install(o Options) error {
 		if err := in.run("systemctl", "daemon-reload"); err != nil {
 			return err
 		}
-		if err := in.run("systemctl", "enable", "--now", "pagehub.service"); err != nil {
+		if err := in.run("systemctl", "enable", "pagehub.service"); err != nil {
+			return err
+		}
+		if err := in.run("systemctl", "restart", "pagehub.service"); err != nil {
 			return err
 		}
 	case "darwin":
@@ -284,7 +334,6 @@ func (in *Installer) Install(o Options) error {
 		if err := in.writeFile(PlistPath, []byte(LaunchdPlist(o)), 0o644); err != nil {
 			return err
 		}
-		in.Run2("launchctl", "bootout", "system/"+LaunchdLabel) // not loaded yet is fine
 		if err := in.run("launchctl", "bootstrap", "system", PlistPath); err != nil {
 			return err
 		}
@@ -295,11 +344,17 @@ func (in *Installer) Install(o Options) error {
 	}
 	in.say("")
 	if in.DryRun {
-		in.say("（以上未執行）安裝後，建立第一個管理者：")
+		in.say("（以上未執行）安裝後，建立第一個管理者（服務執行中會鎖住資料目錄，要先停）：")
 	} else {
-		in.say("完成。建立第一個管理者：")
+		in.say("完成。建立第一個管理者（服務執行中會鎖住資料目錄，要先停）：")
 	}
+	stop, start := "sudo systemctl stop pagehub", "sudo systemctl start pagehub"
+	if in.GOOS == "darwin" {
+		stop, start = "sudo launchctl bootout system/"+LaunchdLabel, "sudo launchctl bootstrap system "+PlistPath
+	}
+	in.say("  %s", stop)
 	in.say("  sudo -u %s %s admin create <帳號> --data-dir %s", o.User, BinaryPath, o.DataDir)
+	in.say("  %s", start)
 	in.say("服務網址會寫在 log 裡（Linux：journalctl -u pagehub；macOS：%s）。", MacLogPath)
 	return nil
 }

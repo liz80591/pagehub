@@ -52,6 +52,9 @@ func Backup(ctx context.Context, dataDir, dest, version string) (Manifest, error
 			return m, errors.New("備份目的地不能放在資料目錄裡")
 		}
 	}
+	if _, err := os.Stat(filepath.Join(dataDir, "pagehub.db")); err != nil {
+		return m, fmt.Errorf("資料目錄 %s 裡沒有 pagehub 資料庫（路徑打錯了？）", dataDir)
+	}
 	err = offlineDB(ctx, dataDir, func(db *store.DB, svc *service.Service) error {
 		if err := svc.Recover(ctx); err != nil {
 			return fmt.Errorf("復原未完成的操作：%w", err)
@@ -80,9 +83,14 @@ func Backup(ctx context.Context, dataDir, dest, version string) (Manifest, error
 		if err := db.QueryRowContext(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&m.SchemaVersion); err != nil {
 			return err
 		}
-		files, bytes, err := copyTree(filepath.Join(dataDir, storage.SitesDir), filepath.Join(tmp, storage.SitesDir))
+		files, bytes, dirs, err := copyTree(filepath.Join(dataDir, storage.SitesDir), filepath.Join(tmp, storage.SitesDir))
 		if err != nil {
 			return fmt.Errorf("複製 sites：%w", err)
+		}
+		for i := len(dirs) - 1; i >= 0; i-- { // deepest first, so every entry is durable
+			if err := syncPath(dirs[i]); err != nil {
+				return err
+			}
 		}
 		m.Format, m.Version, m.CreatedAt, m.Files, m.Bytes = 1, version, time.Now().UTC(), files, bytes
 		mj, _ := json.MarshalIndent(m, "", "  ")
@@ -101,7 +109,7 @@ func Backup(ctx context.Context, dataDir, dest, version string) (Manifest, error
 	return m, err
 }
 
-func copyTree(src, dst string) (files int, total int64, err error) {
+func copyTree(src, dst string) (files int, total int64, dirs []string, err error) {
 	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -110,6 +118,7 @@ func copyTree(src, dst string) (files int, total int64, err error) {
 		target := filepath.Join(dst, rel)
 		switch {
 		case d.IsDir():
+			dirs = append(dirs, target)
 			return os.MkdirAll(target, 0o700)
 		case d.Type().IsRegular():
 			n, err := copyFile(p, target)
@@ -120,7 +129,7 @@ func copyTree(src, dst string) (files int, total int64, err error) {
 			return fmt.Errorf("sites 裡有非一般檔案：%s", rel)
 		}
 	})
-	return files, total, err
+	return files, total, dirs, err
 }
 
 func copyFile(src, dst string) (int64, error) {
