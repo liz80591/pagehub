@@ -1,0 +1,10 @@
+{{define "content"}}<div class="center"><form class="card login" method="post" action="/login">
+  <div class="logo" style="font-size:22px">page<span>hub</span> <span class="tag">管理</span></div>
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label for="username">帳號</label><input id="username" name="username" type="text" autocomplete="username" value="{{.Data.Username}}" required autofocus>
+  <label for="password">密碼</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button class="btn primary" type="submit">登入</button>
+  {{if .Error}}<div class="note bad">{{.Error}}</div>{{end}}
+  {{if .Flash}}<div class="note info">{{.Flash}}</div>{{end}}
+  <div class="note info" style="margin-top:18px">沒有帳號或忘記密碼？請找管理者：{{range $i, $n := .Data.Admins}}{{if $i}}、{{end}}<b>{{$n}}</b>{{else}}（尚未設定管理者）{{end}}</div>
+</form></div>{{end}}

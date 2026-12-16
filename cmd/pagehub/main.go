@@ -20,6 +20,8 @@ var version = "dev"
 
 const usage = `usage:
   pagehub serve [--data-dir DIR] [--view-addr :8765] [--admin-addr :8766] [--public-host HOST]
+  pagehub admin create <username> [--display-name NAME] [--data-dir DIR]
+  pagehub admin set-password <username> [--data-dir DIR]
   pagehub version
 `
 
@@ -44,11 +46,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		log := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := app.Run(ctx, app.Options{Config: cfg, Logger: log}); err != nil {
+		if err := app.Run(ctx, app.Options{Config: cfg, Logger: log, Version: version}); err != nil {
 			fmt.Fprintf(stderr, "pagehub: %v\n", err)
 			return 1
 		}
 		return 0
+	case "admin":
+		return runAdmin(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

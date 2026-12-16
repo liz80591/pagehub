@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"pagehub/internal/auth"
 	"pagehub/internal/content"
 	"pagehub/internal/domain"
 	"pagehub/internal/storage"
@@ -56,6 +57,9 @@ type Service struct {
 	inflight map[string]inflight // tmp dirs being prepared, keyed by id
 
 	hook func(step string) error // fault injection (tests)
+
+	throttleOnce  sync.Once
+	loginThrottle *auth.Throttle
 }
 
 type inflight struct {

@@ -1,0 +1,21 @@
+{{define "content"}}<main>
+  <div class="row"><div><h1>我的頁面</h1><p class="sub">{{len .Data.Pages}} 個頁面 · 共 {{bytes .Data.TotalBytes}}</p></div><div class="spacer"></div><a class="btn primary" href="/publish">＋ 發佈新頁面</a></div>
+  {{if .Flash}}<div class="note ok" style="margin:0 0 14px">{{.Flash}}</div>{{end}}
+  {{if .Error}}<div class="note bad" style="margin:0 0 14px">{{.Error}}</div>{{end}}
+  <div class="card">{{if .Data.Pages}}<table>
+    <thead><tr><th>標題</th><th>網址</th><th>更新</th><th style="text-align:right">操作</th></tr></thead>
+    <tbody>{{range .Data.Pages}}<tr>
+      <td><b>{{.Title}}</b></td>
+      <td class="path">{{.URL}}</td>
+      <td><time datetime="{{iso .UpdatedAt}}">{{iso .UpdatedAt}}</time></td>
+      <td class="actions">
+        <button class="btn sm" type="button" data-copy="{{.URL}}">複製網址</button>
+        <a class="btn sm" href="{{.URL}}" target="_blank" rel="noopener">開啟</a>
+        <a class="btn sm" href="/publish?path={{.Path}}">更新內容</a>
+        <form method="post" action="/pages/{{.ID}}/delete" data-confirm="確定刪除「{{.Title}}」？網址 {{.URL}} 會立即失效，路徑可被任何人再使用。">
+          <input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="expected_revision" value="{{.Revision}}">
+          <button class="btn sm danger">刪除</button></form>
+      </td></tr>{{end}}</tbody></table>
+  {{else}}<div class="empty">還沒有發佈任何頁面。<br><br><a class="btn primary" href="/publish">發佈第一個頁面</a></div>{{end}}</div>
+  <p class="path" style="margin-top:12px">※ 路徑不能修改；要換網址請刪除後重新發佈。刪除後該路徑立即可被任何人使用。</p>
+</main>{{end}}

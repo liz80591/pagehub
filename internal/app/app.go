@@ -32,6 +32,7 @@ type Options struct {
 	Ready  chan<- Addrs // optional; receives bound addresses once serving
 	// Detector overrides IP auto-detection (tests); zero value = default.
 	Detector *config.Detector
+	Version  string
 
 	// test hooks: replace the real handlers
 	viewHandler, adminHandler http.Handler
@@ -113,7 +114,12 @@ func Run(ctx context.Context, opt Options) (err error) {
 		DB: db, SitesDir: filepath.Join(c.DataDir, storage.SitesDir), Mu: &contentMu, Logger: log, Unavailable: svc.Broken,
 		AdminURL: func() string { return "http://" + net.JoinHostPort(hosts.Host(), adminPort) + "/" },
 	}))
-	ah := http.Handler(httpadmin.New())
+	adminURL := func() string { return "http://" + net.JoinHostPort(hosts.Host(), adminPort) + "/" }
+	ah := http.Handler(httpadmin.New(httpadmin.Deps{
+		Svc: svc, Logger: log, Version: opt.Version, AllowedHost: allowedHost(c.PublicHost),
+		AdminURL: adminURL,
+		ViewURL:  func() string { return "http://" + net.JoinHostPort(hosts.Host(), viewPort) + "/" },
+	}))
 	if opt.viewHandler != nil {
 		vh = opt.viewHandler
 	}

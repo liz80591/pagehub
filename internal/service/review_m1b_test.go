@@ -265,3 +265,19 @@ func TestENOSPCMapsToStorageUnavailable(t *testing.T) {
 	_, err := e.svc.Publish(ctx, e.wang, PublishCommand{UploadID: u.UploadID, Path: "p"})
 	wantCode(t, err, domain.CodeStorageUnavailable)
 }
+
+func TestSpoolSurvivesSweepUntilReleased(t *testing.T) {
+	e := newEnv(t)
+	dir, release, err := e.svc.NewSpool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Sweep(ctx)
+	if ok, _ := exists(dir); !ok {
+		t.Fatal("sweeper removed an active spool")
+	}
+	release()
+	if ok, _ := exists(dir); ok {
+		t.Fatal("release left the spool")
+	}
+}

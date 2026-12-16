@@ -1,0 +1,23 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · pagehub</title>
+<link rel="stylesheet" href="/_static/app.css?v={{.Version}}">
+<script src="/_static/app.js?v={{.Version}}" defer></script>
+</head><body>
+{{if .User}}<header class="top">
+  <a class="logo" href="/">page<span>hub</span></a><span class="tag">管理</span>
+  {{if not .User.MustChange}}<nav>
+    <a href="/" {{if eq .Nav "mine"}}class="on"{{end}}>我的頁面</a>
+    <a href="/publish" {{if eq .Nav "publish"}}class="on"{{end}}>發佈</a>
+    <a href="/ai" {{if eq .Nav "ai"}}class="on"{{end}}>AI 發佈</a>
+    {{if .User.IsAdmin}}<a href="/admin/pages" {{if eq .Nav "all"}}class="on"{{end}}>全部頁面</a>
+    <a href="/admin/users" {{if eq .Nav "users"}}class="on"{{end}}>帳號管理</a>{{end}}
+  </nav>{{end}}
+  <div class="spacer"></div>
+  <div class="who"><div class="avatar">{{.User.Initial}}</div><span>{{.User.Name}}</span>
+    {{if not .User.MustChange}}· <a href="/password" class="linkbtn">改密碼</a>{{end}}
+    · <form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="linkbtn">登出</button></form>
+  </div>
+</header>{{end}}
+{{template "content" .}}
+</body></html>{{end}}

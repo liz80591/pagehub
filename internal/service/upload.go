@@ -227,3 +227,29 @@ func (s *Service) loadUpload(ctx context.Context, q querier, a domain.Actor, id 
 	}
 	return &p, nil
 }
+
+// NewSpool creates a private scratch directory under tmp/ for receiving a
+// multipart body before analysis. It is protected from the sweeper until
+// release, and counted against the temporary-space quota.
+func (s *Service) NewSpool() (string, func(), error) {
+	s.admitMu.Lock()
+	defer s.admitMu.Unlock()
+	id := "spool-" + newID()
+	dir := s.dir(storage.TmpDir, id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", nil, internal(err)
+	}
+	s.inflight[id] = inflight{size: s.cfg.Limits.RawBytes}
+	var once sync.Once
+	return dir, func() {
+		once.Do(func() {
+			os.RemoveAll(dir)
+			s.admitMu.Lock()
+			delete(s.inflight, id)
+			s.admitMu.Unlock()
+		})
+	}, nil
+}
+
+// Limits returns the content limits in force.
+func (s *Service) Limits() content.Limits { return s.cfg.Limits }
