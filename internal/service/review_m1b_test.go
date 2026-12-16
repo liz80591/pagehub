@@ -1,11 +1,11 @@
 package service
 
 import (
-	"pagehub/internal/content"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"pagehub/internal/content"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -333,4 +333,29 @@ func TestSpoolRequiresActiveUser(t *testing.T) {
 	e.db.Exec(`UPDATE users SET disabled = 1 WHERE id = ?`, e.wang.UserID)
 	_, _, err := e.svc.NewSpool(ctx, e.wang)
 	wantCode(t, err, domain.CodeUnauthorized)
+}
+
+// Picking another file discards the previous pending upload, so changing
+// one's mind does not use up the per-user quota for an hour.
+func TestDiscardUpload(t *testing.T) {
+	e := newEnv(t)
+	a := e.upload(e.wang, map[string]string{"a.html": "x"})
+	if err := e.svc.DiscardUpload(ctx, e.lee, a.UploadID); err != nil {
+		t.Fatal(err)
+	}
+	if e.count(`SELECT count(*) FROM uploads WHERE id = ?`, a.UploadID) != 1 {
+		t.Fatal("another user discarded the upload")
+	}
+	if err := e.svc.DiscardUpload(ctx, e.wang, a.UploadID); err != nil {
+		t.Fatal(err)
+	}
+	if e.count(`SELECT count(*) FROM uploads WHERE id = ?`, a.UploadID) != 0 {
+		t.Fatal("row kept")
+	}
+	if ok, _ := exists(e.svc.dir("tmp", a.UploadID)); ok {
+		t.Fatal("dir kept")
+	}
+	if err := e.svc.DiscardUpload(ctx, e.wang, "nope"); err != nil {
+		t.Fatal("unknown id should be a no-op:", err)
+	}
 }

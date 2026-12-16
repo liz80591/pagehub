@@ -1,0 +1,14 @@
+{{define "content"}}<main><div class="card pad" style="max-width:640px;margin:0 auto">
+  <h1>刪除資料夾 <code>{{.Data.Path}}/</code></h1>
+  {{if .Error}}<div class="note bad">{{.Error}}</div>{{end}}
+  {{if or .Data.Pages .Data.Folders}}
+  <div class="danger-box"><b>底下的東西會一起刪除，且無法復原：</b>
+    <div style="margin-top:6px">{{.Data.Folders}} 個子資料夾、{{len .Data.Pages}} 個頁面</div>
+    {{if .Data.Pages}}<ul>{{range .Data.Pages}}<li><code>{{.Path}}</code> — {{.Title}}（{{.OwnerName}}）</li>{{end}}</ul>{{end}}
+  </div>
+  {{else}}<p class="sub">這是空資料夾。</p>{{end}}
+  <form method="post" action="/admin/folders/{{.Data.FolderID}}/delete" class="row">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="fingerprint" value="{{.Data.Fingerprint}}">
+    <a class="btn" href="/admin/pages">取消</a><button class="btn danger-fill">確定刪除{{if .Data.Pages}}（含 {{len .Data.Pages}} 個頁面）{{end}}</button>
+  </form>
+</div></main>{{end}}

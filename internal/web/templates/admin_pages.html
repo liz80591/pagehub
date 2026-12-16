@@ -1,0 +1,28 @@
+{{define "content"}}<main>
+  <h1>全部頁面</h1>
+  <p class="sub">{{.Data.PageCount}} 個頁面 · {{.Data.FolderCount}} 個資料夾（{{.Data.EmptyFolders}} 個空的）· 頁面共 {{bytes .Data.TotalBytes}}</p>
+  {{if .Flash}}<div class="note ok" style="margin:0 0 14px">{{.Flash}}</div>{{end}}
+  {{if .Error}}<div class="note bad" style="margin:0 0 14px">{{.Error}}</div>{{end}}
+  <div class="chips"><a class="chip {{if eq .Data.Filter ""}}on{{end}}" href="/admin/pages">全部</a><a class="chip {{if eq .Data.Filter "empty"}}on{{end}}" href="/admin/pages?filter=empty">空資料夾 {{.Data.EmptyFolders}}</a><a class="chip {{if eq .Data.Filter "disabled"}}on{{end}}" href="/admin/pages?filter=disabled">停用者的頁面 {{.Data.DisabledOwners}}</a></div>
+  <div class="card">{{if .Data.Nodes}}<table>
+    <thead><tr><th>路徑</th><th>類型</th><th>擁有者／建立者</th><th>大小</th><th>更新</th><th style="text-align:right">操作</th></tr></thead>
+    <tbody>{{range .Data.Nodes}}<tr>
+      {{if eq .Kind "folder"}}
+        <td><span class="indent" style="width:{{indent .Depth}}px"></span>📁 <b>{{.Name}}/</b><div class="path" style="padding-left:{{indent .Depth}}px">{{.Path}}/</div></td>
+        <td>{{if .Empty}}<span class="pill off">空</span>{{else}}資料夾 · {{.Pages}} 頁{{end}}</td>
+        <td>{{if .CreatorName}}{{.CreatorName}}{{else}}<span class="path">—</span>{{end}}</td><td></td><td></td>
+        <td class="actions"><a class="btn sm" href="/publish?folder={{.Path}}">在此發佈</a> <a class="btn sm danger" href="/admin/folders/{{.ID}}/delete">刪除資料夾</a></td>
+      {{else}}
+        <td><span class="indent" style="width:{{indent .Depth}}px"></span>📄 <b>{{.Title}}</b><div class="path" style="padding-left:{{indent .Depth}}px">{{.Path}}</div></td>
+        <td>頁面</td>
+        <td>{{.OwnerName}}{{if .OwnerDisabled}} <span class="pill warn">已停用</span>{{end}}</td>
+        <td>{{bytes .SizeBytes}}</td>
+        <td><time datetime="{{iso .UpdatedAt}}">{{iso .UpdatedAt}}</time></td>
+        <td class="actions"><a class="btn sm" href="{{.URL}}" target="_blank" rel="noopener">開啟</a> <a class="btn sm" href="/admin/pages/{{.ID}}/transfer">轉移…</a>
+          <form method="post" action="/pages/{{.ID}}/delete" data-confirm="確定刪除「{{.Title}}」（{{.Path}}）？網址會立即失效。">
+            <input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="expected_revision" value="{{.Revision}}"><input type="hidden" name="back" value="/admin/pages">
+            <button class="btn sm danger">刪除</button></form></td>
+      {{end}}
+    </tr>{{end}}</tbody></table>
+  {{else}}<div class="empty">{{if .Data.Filter}}沒有符合的項目。{{else}}還沒有任何頁面或資料夾。{{end}}</div>{{end}}</div>
+</main>{{end}}

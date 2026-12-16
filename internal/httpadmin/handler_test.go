@@ -361,7 +361,7 @@ func TestHostCheckAndSecurityHeaders(t *testing.T) {
 	}
 	rec = e.client().get("/login")
 	h := rec.Header()
-	if h.Get("X-Frame-Options") != "DENY" || h.Get("Cache-Control") != "no-store" || !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") || h.Get("Referrer-Policy") != "no-referrer" {
+	if h.Get("X-Frame-Options") != "DENY" || h.Get("Cache-Control") != "no-store" || !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") || h.Get("Referrer-Policy") != "same-origin" || strings.Contains(h.Get("Content-Security-Policy"), "script-src") {
 		t.Fatalf("headers: %v", h)
 	}
 	if strings.Contains(rec.Body.String(), "onclick") || strings.Contains(rec.Body.String(), "<script>") {

@@ -1,0 +1,7 @@
+{{define "content"}}<main><div class="card done">
+  <div class="check">✓</div>
+  <h1 style="margin-top:14px">已發佈</h1>
+  <p class="sub" style="margin:0">{{.Data.Title}}</p>
+  <div class="bigurl"><span>{{.Data.URL}}</span><button class="btn sm" type="button" data-copy="{{.Data.URL}}">複製網址</button><a class="btn sm" href="{{.Data.URL}}" target="_blank" rel="noopener">開啟</a></div>
+  <div class="row" style="justify-content:center"><a class="btn" href="/publish">再發佈一個</a><a class="btn primary" href="/">回我的頁面</a></div>
+</div></main>{{end}}
