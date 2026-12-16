@@ -22,6 +22,9 @@ const usage = `usage:
   pagehub serve [--data-dir DIR] [--view-addr :8765] [--admin-addr :8766] [--public-host HOST]
   pagehub admin create <username> [--display-name NAME] [--data-dir DIR]
   pagehub admin set-password <username> [--data-dir DIR]
+  pagehub backup <dest-dir> [--data-dir DIR]              (service must be stopped)
+  sudo pagehub install [--user USER] [serve flags] [--dry-run]
+  sudo pagehub uninstall [--dry-run]                       (keeps data)
   pagehub version
 `
 
@@ -51,6 +54,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "install":
+		return runInstall(args[1:], stdout, stderr)
+	case "uninstall":
+		return runUninstall(args[1:], stdout, stderr)
+	case "backup":
+		return runBackup(args[1:], stdout, stderr)
 	case "admin":
 		return runAdmin(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

@@ -6,6 +6,7 @@ VIEW_ADDR   ?= :8765
 ADMIN_ADDR  ?= :8766
 PUBLIC_HOST ?=
 ADMIN_USER  ?= admin
+USER_ACCOUNT ?=
 BACKUP_DIR  ?= $(CURDIR)/tmp/backup-$(shell date +%Y%m%d-%H%M%S)
 BASE        ?= $(shell git rev-list --max-parents=0 HEAD 2>/dev/null)
 
@@ -20,8 +21,8 @@ SERVE_FLAGS = --data-dir "$(DATA_DIR)" --view-addr "$(VIEW_ADDR)" --admin-addr "
               $(if $(PUBLIC_HOST),--public-host "$(PUBLIC_HOST)")
 
 .DEFAULT_GOAL := help
-.PHONY: help build run dev admin backup test race vet fmt check cross clean clean-data \
-        install uninstall review
+.PHONY: help build run dev admin admin-password backup test race vet fmt check cross release clean clean-data \
+        install install-dry uninstall review
 
 help: ## 顯示這份說明
 	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z_-]+:.*## /{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}' $(MAKEFILE_LIST)
@@ -42,11 +43,14 @@ dev: ## 不先編譯，直接 go run 啟動
 	@mkdir -p "$(DATA_DIR)"
 	go run $(PKG) serve $(SERVE_FLAGS)
 
-admin: build ## 建立第一個 admin（ADMIN_USER=帳號，會互動詢問密碼）【M2 起可用】
-	$(BIN) admin create --data-dir "$(DATA_DIR)" $(ADMIN_USER)
+admin: build ## 建立 admin（ADMIN_USER=帳號，會互動詢問密碼）
+	$(BIN) admin create $(ADMIN_USER) --data-dir "$(DATA_DIR)"
 
-backup: build ## 停服備份資料目錄到 BACKUP_DIR【M5 起可用；服務執行中會拒絕】
-	$(BIN) backup --data-dir "$(DATA_DIR)" "$(BACKUP_DIR)"
+admin-password: build ## 重設帳號密碼（ADMIN_USER=帳號；忘記密碼救援，需先停服）
+	$(BIN) admin set-password $(ADMIN_USER) --data-dir "$(DATA_DIR)"
+
+backup: build ## 停服備份資料目錄到 BACKUP_DIR（服務執行中會拒絕）
+	$(BIN) backup "$(BACKUP_DIR)" --data-dir "$(DATA_DIR)"
 
 ## ── 品質 ─────────────────────────────────────────────
 
@@ -64,6 +68,9 @@ fmt: ## 格式化程式碼
 
 check: vet test race cross ## 合併前完整檢查：vet + test + race + 四平台編譯
 
+release: clean cross ## 產生四平台發行檔與 SHA256SUMS 到 dist/
+	cd dist && shasum -a 256 pagehub-* > SHA256SUMS && cat SHA256SUMS
+
 cross: ## 交叉編譯四個平台到 dist/
 	@set -e; for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; out=dist/pagehub-$(VERSION)-$$os-$$arch; \
@@ -77,10 +84,13 @@ review: ## 請 Codex 唯讀審查 BASE..HEAD 的變更（例：make review BASE=
 
 ## ── 部署（在部署機上執行）────────────────────────────
 
-install: build ## 安裝成開機自動啟動服務（systemd / launchd）【M5 起可用，需 sudo】
-	sudo $(BIN) install
+install-dry: build ## 只列出 install 會做什麼，不變更系統
+	$(BIN) install --dry-run $(if $(USER_ACCOUNT),--user "$(USER_ACCOUNT)") $(if $(PUBLIC_HOST),--public-host "$(PUBLIC_HOST)")
 
-uninstall: build ## 移除開機自動啟動（不刪資料）【M5 起可用，需 sudo】
+install: build ## 安裝成開機自動啟動服務（systemd / launchd，需 sudo；USER_ACCOUNT= 指定服務帳號）
+	sudo $(BIN) install $(if $(USER_ACCOUNT),--user "$(USER_ACCOUNT)") $(if $(PUBLIC_HOST),--public-host "$(PUBLIC_HOST)")
+
+uninstall: build ## 移除開機自動啟動（不刪資料，需 sudo）
 	sudo $(BIN) uninstall
 
 ## ── 清理 ─────────────────────────────────────────────
