@@ -16,10 +16,12 @@ import (
 type DB struct{ *sql.DB }
 
 // Connection-level settings (design §14.2). Passed as _pragma DSN params so
-// the driver applies them to every connection it opens.
+// the driver applies them to every connection it opens. None of them writes
+// to the database file. journal_mode=WAL is persistent in the file, so it is
+// set by Migrate only after the schema version check passes (an older binary
+// must not modify a newer database before refusing it).
 var pragmas = []struct{ name, set, want string }{
 	{"foreign_keys", "1", "1"},
-	{"journal_mode", "WAL", "wal"},
 	{"synchronous", "FULL", "2"},
 	{"busy_timeout", "5000", "5000"},
 }
@@ -34,14 +36,19 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("open database file: %w", err)
 	}
 	f.Close()
-	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, fmt.Errorf("chmod database file: %w", err)
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("chmod %s: %w", p, err)
+		}
 	}
 	q := url.Values{}
 	for _, p := range pragmas {
 		q.Add("_pragma", p.name+"("+p.set+")")
 	}
-	sqldb, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	// Build a proper file: URI so %, ? and # in directory names are not
+	// interpreted as URI syntax by SQLite.
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}).String()
+	sqldb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}

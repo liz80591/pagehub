@@ -412,7 +412,7 @@ docs/design.md                本文件與協作記錄
 ### 14.2 SQLite 設定與程序鎖
 
 - v1 `database/sql` 設 `MaxOpenConns(1)`，降低連線 PRAGMA 與交易複雜度；不要在 transaction 內呼叫外部 `db.Query`，避免等待自己。
-- 設定並驗證 `foreign_keys=ON`、`journal_mode=WAL`、`synchronous=FULL`、`busy_timeout=5000`。若將來增加 connection pool，每個連線都須初始化連線級設定。
+- 設定並驗證 `foreign_keys=ON`、`synchronous=FULL`、`busy_timeout=5000`（每連線，經 DSN）；`journal_mode=WAL` 會寫入 DB 檔，**由 Migrate 在 schema 版本檢查通過後才設定**，確保舊 binary 拒絕較新 DB 時不修改它。DSN 以正確編碼的 `file:` URI 組成（目錄名含 `%`、`?`、`#` 也不會開錯檔）。若將來增加 connection pool，每個連線都須初始化連線級設定。
 - Migration 在 listener 開啟前，以交易套用；較舊 binary 遇到較新 schema 時拒絕啟動。升級前備份，v1 不做自動降版 migration。
 - `serve`、`admin create`、`backup` 都先取得 `<data-dir>/pagehub.lock` 的 OS 排他鎖。鎖檔保留無妨，鎖是否生效由 OS 決定，不以檔案存在判斷。
 
@@ -432,7 +432,7 @@ Go 的 `os.Rename` 不能直接覆蓋已存在的目錄；SQLite 的交易也不
   trash/<op-id>/old/...        尚待清理的舊內容，不公開
 ```
 
-`sites`、`tmp`、`operations`、`trash` 必須在同一檔案系統。資料目錄只允許服務帳號寫入，目錄 0700、一般檔案 0600；上傳檔不繼承 zip 的權限位元。瀏覽是經服務讀取，不需要檔案具有公開 OS 權限。
+`sites`、`tmp`、`operations`、`trash` 必須在同一檔案系統：啟動時比對裝置 id，子目錄不可為 symlink，不符即拒絕啟動。資料目錄只允許服務帳號寫入，目錄 0700、一般檔案 0600；上傳檔不繼承 zip 的權限位元。瀏覽是經服務讀取，不需要檔案具有公開 OS 權限。
 
 ### 15.2 Publish 流程
 
@@ -734,6 +734,7 @@ M1 在測試中以明確 actor 驗證核心；M2 完成前不能交付或在公�
 
 | 2026-12-16 | Claude | 處理 Codex 設計審查：revision 改全域序號（P1）、zip EOCD 預檢（P1）、共用 NFC 查找（P2）、殘留目錄清理表 §15.3.1（P2）、ETag-only 條件請求（P2）；fsync 移出鎖外、斷電保證需實機驗證；M1 拆成 M1a／M1b 並加早期部署演練 | 文件變更，無程式 | 初始化 git，開始 M0 |
 | 2026-12-16 | Claude | **M0 完成**（branch `m0-foundation`，commits dd5b3e2..ddfb793＋本紀錄）：domain 型別與錯誤碼、旗標解析與驗證、IPv4 偵測（30 秒快取）、flock 程序鎖、資料目錄 0700、SQLite（PRAGMA 讀回驗證、DB 檔 0600、全部 v1 schema 含 revision_seq、拒絕較新 schema）、雙 listener 全有或全無、serve／version CLI、Makefile | `make check` 通過（vet、test、race、linux/darwin × amd64/arm64 交叉編譯）；macOS 手動 smoke：兩 port 200、第二實例 exit 1、SIGINT 1 秒內結束。**未驗證**：Linux 實機運作（僅交叉編譯）。依賴：modernc.org/sqlite 固定 v1.46.1（v1.47 起需 Go 1.25） | Codex 審查 M0 → 處理意見 → M1a |
+| 2026-12-16 | Claude | **M0 Codex 審查處理**（無 P1；5×P2、3×P3 全部成立並修正）：DB URI 編碼；WAL 移到版本檢查後；同檔案系統與 symlink 檢查；兩 server 並行 Shutdown；port 以數值比較；WAL/SHM/鎖檔 0600；鎖前只建根目錄；domain 補 `PathCheck`／`PublishResult`／`UploadAnalysis` 與 JSON 測試（service 輸入型別如 PublishCommand 於 M1a/M1b 使用處定義） | 每項先寫失敗測試再修；`make check` 通過 | M1a 計畫 |
 
 後續每次交接追加一列，附實際 commit id（目前來源目錄尚未初始化 Git，不填虛構 commit）。未執行的測試一律寫「未驗證」。
 

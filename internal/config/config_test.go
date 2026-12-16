@@ -61,3 +61,14 @@ func TestParseRejectsUnknownFlagAndBadAddr(t *testing.T) {
 		t.Fatal("addr without colon must be usage error")
 	}
 }
+
+func TestParseRejectsEquivalentPorts(t *testing.T) {
+	for _, pair := range [][2]string{{":9000", "127.0.0.1:09000"}, {":http", ":80"}} {
+		if _, err := Parse([]string{"--view-addr", pair[0], "--admin-addr", pair[1]}, "linux"); !errors.Is(err, ErrUsage) {
+			t.Errorf("%v accepted", pair)
+		}
+	}
+	if _, err := Parse([]string{"--view-addr", ":99999"}, "linux"); !errors.Is(err, ErrUsage) {
+		t.Error("out-of-range port accepted")
+	}
+}

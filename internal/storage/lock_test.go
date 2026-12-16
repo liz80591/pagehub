@@ -81,3 +81,17 @@ func TestLockReleasedWhenHolderKilled(t *testing.T) {
 	}
 	l.Release()
 }
+
+func TestAcquireLockTightensExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, LockFile)
+	os.WriteFile(p, nil, 0o644)
+	l, err := AcquireLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Release()
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("perm %v", fi.Mode().Perm())
+	}
+}

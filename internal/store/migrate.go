@@ -69,6 +69,13 @@ func (db *DB) Migrate(ctx context.Context) error {
 	if current > SchemaVersion {
 		return fmt.Errorf("%w (database v%d, binary v%d)", ErrSchemaTooNew, current, SchemaVersion)
 	}
+	var mode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode=WAL`).Scan(&mode); err != nil {
+		return fmt.Errorf("set journal_mode: %w", err)
+	}
+	if mode != "wal" {
+		return fmt.Errorf("journal_mode is %q, want \"wal\"", mode)
+	}
 	for _, m := range ms {
 		if m.version <= current {
 			continue

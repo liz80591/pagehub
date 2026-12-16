@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"pagehub/internal/config"
@@ -29,6 +31,9 @@ type Options struct {
 	Ready  chan<- Addrs // optional; receives bound addresses once serving
 	// Detector overrides IP auto-detection (tests); zero value = default.
 	Detector *config.Detector
+
+	// test hooks: replace the real handlers
+	viewHandler, adminHandler http.Handler
 }
 
 const shutdownTimeout = 30 * time.Second
@@ -41,15 +46,19 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	// The lock file lives in the data dir, so the root must exist first.
-	if err := storage.InitLayout(c.DataDir); err != nil {
-		return err
+	// The lock file lives in the data dir, so only the root is created before
+	// locking; everything else happens while holding the lock (§14.2).
+	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
+		return fmt.Errorf("create data directory: %w", err)
 	}
 	lock, err := storage.AcquireLock(c.DataDir)
 	if err != nil {
 		return err
 	}
 	defer lock.Release()
+	if err := storage.InitLayout(c.DataDir); err != nil {
+		return err
+	}
 
 	db, err := store.Open(filepath.Join(c.DataDir, "pagehub.db"))
 	if err != nil {
@@ -86,7 +95,14 @@ func Run(ctx context.Context, opt Options) (err error) {
 			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		}
 	}
-	viewSrv, adminSrv := newServer(httpview.New()), newServer(httpadmin.New())
+	vh, ah := http.Handler(httpview.New()), http.Handler(httpadmin.New())
+	if opt.viewHandler != nil {
+		vh = opt.viewHandler
+	}
+	if opt.adminHandler != nil {
+		ah = opt.adminHandler
+	}
+	viewSrv, adminSrv := newServer(vh), newServer(ah)
 
 	errc := make(chan error, 2)
 	go func() { errc <- serve(viewSrv, viewLn, "view") }()
@@ -102,13 +118,19 @@ func Run(ctx context.Context, opt Options) (err error) {
 	case runErr = <-errc:
 		log.Error("server stopped unexpectedly", "err", runErr)
 	}
+	// Shut both down concurrently: both stop accepting immediately and share
+	// one deadline for in-flight requests.
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if e := viewSrv.Shutdown(sctx); e != nil && runErr == nil {
-		runErr = e
+	var wg sync.WaitGroup
+	shutErrs := make([]error, 2)
+	for i, s := range []*http.Server{viewSrv, adminSrv} {
+		wg.Add(1)
+		go func() { defer wg.Done(); shutErrs[i] = s.Shutdown(sctx) }()
 	}
-	if e := adminSrv.Shutdown(sctx); e != nil && runErr == nil {
-		runErr = e
+	wg.Wait()
+	if runErr == nil {
+		runErr = errors.Join(shutErrs...)
 	}
 	return runErr
 }

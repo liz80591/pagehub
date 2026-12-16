@@ -67,18 +67,32 @@ func (c Config) validate() error {
 	if c.PublicHost != "" && !validPublicHost(c.PublicHost) {
 		return fmt.Errorf("%w: --public-host must be a bare IPv4 address or hostname (no scheme, port or path), got %q", ErrUsage, c.PublicHost)
 	}
-	_, vp, err := net.SplitHostPort(c.ViewAddr)
+	vp, err := listenPort("--view-addr", c.ViewAddr)
 	if err != nil {
-		return fmt.Errorf("%w: --view-addr %q: %v", ErrUsage, c.ViewAddr, err)
+		return err
 	}
-	_, ap, err := net.SplitHostPort(c.AdminAddr)
+	ap, err := listenPort("--admin-addr", c.AdminAddr)
 	if err != nil {
-		return fmt.Errorf("%w: --admin-addr %q: %v", ErrUsage, c.AdminAddr, err)
+		return err
 	}
-	if vp == ap && vp != "0" {
-		return fmt.Errorf("%w: --view-addr and --admin-addr must use different ports (both %s)", ErrUsage, vp)
+	if vp == ap && vp != 0 {
+		return fmt.Errorf("%w: --view-addr and --admin-addr must use different ports (both %d)", ErrUsage, vp)
 	}
 	return nil
+}
+
+// listenPort parses the port of a listen address the same way net.Listen
+// does, so "09000", "9000" and service names compare as numbers.
+func listenPort(flagName, addr string) (int, error) {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s %q: %v", ErrUsage, flagName, addr, err)
+	}
+	n, err := net.LookupPort("tcp", p)
+	if err != nil || n < 0 || n > 65535 {
+		return 0, fmt.Errorf("%w: %s %q: invalid port", ErrUsage, flagName, addr)
+	}
+	return n, nil
 }
 
 func validPublicHost(h string) bool {

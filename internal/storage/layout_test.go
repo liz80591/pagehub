@@ -3,6 +3,7 @@ package storage
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +57,32 @@ func TestInitLayoutUnwritable(t *testing.T) {
 	defer os.Chmod(parent, 0o700)
 	if err := InitLayout(filepath.Join(parent, "data")); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestInitLayoutRejectsSymlinkedSubdir(t *testing.T) {
+	root := t.TempDir()
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(root, SitesDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitLayout(root); err == nil {
+		t.Fatal("symlinked sites must be rejected")
+	}
+}
+
+func TestInitLayoutRejectsDifferentFilesystem(t *testing.T) {
+	root := t.TempDir()
+	orig := deviceOf
+	t.Cleanup(func() { deviceOf = orig })
+	deviceOf = func(p string) (uint64, error) {
+		if filepath.Base(p) == TrashDir {
+			return 2, nil
+		}
+		return 1, nil
+	}
+	err := InitLayout(root)
+	if err == nil || !strings.Contains(err.Error(), "same filesystem") {
+		t.Fatalf("want same-filesystem error, got %v", err)
 	}
 }

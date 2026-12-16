@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,7 +30,7 @@ func migrated(t *testing.T) *DB {
 }
 
 func TestOpenSetsPragmas(t *testing.T) {
-	db := openTemp(t)
+	db := migrated(t) // journal_mode=WAL is applied by Migrate after the version check
 	for pragma, want := range map[string]string{"foreign_keys": "1", "journal_mode": "wal", "synchronous": "2", "busy_timeout": "5000"} {
 		var got string
 		if err := db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil {
@@ -169,5 +171,79 @@ func TestOpenTightensExistingFile(t *testing.T) {
 	fi, _ := os.Stat(p)
 	if fi.Mode().Perm() != 0o600 {
 		t.Fatalf("perm %v", fi.Mode().Perm())
+	}
+}
+
+func TestOpenPathWithURISpecialChars(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "pagehub%2Dprod ?#x")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "pagehub.db")
+	db, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var file string
+	db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&file)
+	db.Close()
+	want, _ := filepath.EvalSymlinks(p) // macOS: /var -> /private/var
+	if file != want {
+		t.Fatalf("opened %q, want %q", file, want)
+	}
+}
+
+func TestRefuseNewerSchemaLeavesDBUntouched(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "pagehub.db")
+	raw, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Exec(`PRAGMA journal_mode=DELETE`)
+	raw.Exec(`CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)`)
+	raw.Exec(`INSERT INTO schema_migrations VALUES(99, 0)`)
+	raw.Close()
+	before, _ := os.ReadFile(p)
+
+	db, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(context.Background()); !errors.Is(err, ErrSchemaTooNew) {
+		t.Fatalf("got %v", err)
+	}
+	var mode string
+	db.QueryRow("PRAGMA journal_mode").Scan(&mode)
+	db.Close()
+	if mode != "delete" {
+		t.Fatalf("journal_mode changed to %s", mode)
+	}
+	after, _ := os.ReadFile(p)
+	if !bytes.Equal(before, after) {
+		t.Fatal("database file content changed")
+	}
+	if _, err := os.Stat(p + "-wal"); err == nil {
+		t.Fatal("WAL file created for a refused database")
+	}
+}
+
+func TestOpenTightensExistingSidecars(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "pagehub.db")
+	for _, f := range []string{p + "-wal", p + "-shm"} {
+		os.WriteFile(f, nil, 0o644)
+	}
+	db, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for _, f := range []string{p + "-wal", p + "-shm"} {
+		if fi, err := os.Stat(f); err == nil && fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s perm %v", f, fi.Mode().Perm())
+		}
 	}
 }
