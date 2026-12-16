@@ -56,6 +56,12 @@ var funcs = template.FuncMap{
 		return fmt.Sprintf("%d B", n)
 	},
 	"indent": func(depth int) int { return depth * 20 },
+	"derefTime": func(p *time.Time) time.Time {
+		if p == nil {
+			return time.Time{}
+		}
+		return *p
+	},
 	"deref": func(p *int64) int64 {
 		if p == nil {
 			return 0

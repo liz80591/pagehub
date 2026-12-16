@@ -30,3 +30,18 @@
     f.querySelectorAll("button[type=submit],button:not([type])").forEach(function (b) { b.disabled = true; });
   });
 })();
+// AI page: install-command tabs.
+(function () {
+  "use strict";
+  var tabs = document.querySelectorAll(".tab[data-tab]");
+  if (!tabs.length) return;
+  var copy = document.getElementById("copy-install");
+  tabs.forEach(function (t) {
+    t.addEventListener("click", function () {
+      var k = t.getAttribute("data-tab");
+      tabs.forEach(function (o) { o.classList.toggle("on", o === t); });
+      document.querySelectorAll("[data-pane]").forEach(function (p) { p.classList.toggle("hidden", p.getAttribute("data-pane") !== k); });
+      if (copy) copy.setAttribute("data-copy", copy.getAttribute("data-copy-" + k));
+    });
+  });
+})();
