@@ -90,6 +90,3 @@ func (s *server) deletePage(w http.ResponseWriter, r *http.Request) {
 	}
 	http.Redirect(w, r, back+"?m=deleted", http.StatusSeeOther)
 }
-
-// routesM3 is filled in by the web management milestone.
-func (s *server) routesM3() {}

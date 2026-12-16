@@ -1,0 +1,43 @@
+{{define "content"}}<main id="publish" data-csrf="{{.CSRF}}" data-view-base="{{.Data.ViewBase}}" data-max-mb="{{.Data.MaxMB}}"
+  data-locked-path="{{.Data.LockedPath}}" data-revision="{{if .Data.LockedPath}}{{.Data.Revision}}{{end}}" data-admin="{{.Data.IsAdmin}}">
+  {{if .Data.LockedPath}}<h1>更新內容</h1><p class="sub">更新「{{.Data.LockedTitle}}」：上傳新檔案後會完整取代舊內容，網址不變。</p>
+  {{else}}<h1>發佈頁面</h1><p class="sub">丟一個 HTML 或 zip，選位置，拿網址。選好檔案就先上傳檢查；1 小時內沒按發佈會自動清掉。</p>{{end}}
+  <div class="grid2">
+    <div class="card">
+      <section class="step">
+        <h3><span class="num">1</span>檔案</h3>
+        <label class="drop" id="drop"><input type="file" id="file" accept=".html,.zip,text/html,application/zip">
+          拖曳 HTML 或 zip 到這裡，或 <span class="linkish">點選選擇</span> · 上限 {{.Data.MaxMB}} MB</label>
+        <div id="file-card" class="file hidden"><div class="ico" id="file-kind">HTML</div>
+          <div class="meta"><div><b id="file-name"></b></div><div id="file-meta"></div></div>
+          <button type="button" class="btn sm" id="file-change">換一個</button></div>
+        <div id="file-note" class="note hidden"></div>
+      </section>
+      <section class="step">
+        <h3><span class="num">2</span>放在哪裡</h3>
+        {{if .Data.LockedPath}}
+          <div class="pathrow"><span class="base">{{.Data.ViewBase}}</span><b>{{.Data.LockedPath}}</b><span class="base">/</span></div>
+          <p class="path" style="margin:6px 0 0">路徑固定，不能修改。要換網址請刪除後重新發佈。</p>
+        {{else}}
+          <div class="tree" id="tree" role="listbox" aria-label="選擇資料夾"><span class="spin"></span> 載入資料夾…</div>
+          <div class="pathrow"><span class="base">{{.Data.ViewBase}}</span><span id="folder-prefix"></span><input id="name" aria-label="頁面名稱" placeholder="頁面名稱" autocomplete="off" spellcheck="false"><span class="base">/</span></div>
+        {{end}}
+        <div id="path-note" class="note hidden"></div>
+        <div id="entry-box" class="hidden" style="margin-top:14px">
+          <label for="entry">入口頁</label>
+          <p class="path" style="margin:0 0 6px">zip 裡沒有 index.html，請選打開網址時要顯示哪一頁。</p>
+          <select id="entry"></select>
+        </div>
+      </section>
+      <div class="actions-row"><a class="btn" href="/">取消</a><button class="btn primary" id="go" type="button" disabled>發佈</button></div>
+      <div id="go-note" class="note bad hidden" style="margin:0 22px 18px"></div>
+    </div>
+    <aside class="card pad side">
+      <h4>路徑規則</h4>
+      <ul><li>小寫英數、<code>-</code>、<code>_</code></li><li>最多 4 層，可以不放資料夾</li><li>頁面底下不能再放頁面</li><li>放進別人建的資料夾沒問題</li><li>別人的頁面不能覆蓋</li></ul>
+      <h4 style="margin-top:16px">檔案</h4>
+      <ul><li>單一 <code>.html</code>，或 <code>.zip</code>（含圖片、CSS、JS）</li><li>zip 有 <code>index.html</code> 就用它當入口</li><li>Big5 中文檔名會自動轉換</li></ul>
+    </aside>
+  </div>
+</main>
+<script src="/_static/publish.js?v={{.Version}}" defer></script>{{end}}

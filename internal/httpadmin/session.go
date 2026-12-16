@@ -141,13 +141,6 @@ func sameOrigin(r *http.Request) bool {
 	return false
 }
 
-func csrfToken(r *http.Request) string {
-	if t := r.Header.Get("X-CSRF-Token"); t != "" {
-		return t
-	}
-	return r.PostFormValue("csrf_token")
-}
-
 // web wraps a session-authenticated route.
 func (s *server) web(h http.HandlerFunc, opt webOpt) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,7 +191,11 @@ func (s *server) web(h http.HandlerFunc, opt webOpt) http.Handler {
 			return
 		}
 		if opt&mutation != 0 {
-			if !sameOrigin(r) || !auth.Equal(csrfToken(r), sess.CSRF) {
+			got := r.Header.Get("X-CSRF-Token")
+			if opt&multipartBody == 0 && got == "" {
+				got = r.PostFormValue("csrf_token") // body already read by readForm
+			}
+			if !sameOrigin(r) || !auth.Equal(got, sess.CSRF) {
 				fail(http.StatusForbidden, "csrf_failed", "請求來源驗證失敗，請重新整理頁面後再試。")
 				return
 			}

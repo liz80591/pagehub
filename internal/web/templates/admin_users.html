@@ -1,0 +1,31 @@
+{{define "content"}}<main>
+  <h1>帳號管理</h1><p class="sub">{{len .Data.Users}} 個帳號 · 只有管理者能新增帳號；新帳號第一次登入要改密碼。</p>
+  {{if .Flash}}<div class="note ok" style="margin:0 0 14px">{{.Flash}}</div>{{end}}
+  {{if .Error}}<div class="note bad" style="margin:0 0 14px">{{.Error}}</div>{{end}}
+  {{with .Data.Created}}<div class="card pad" style="margin-bottom:16px;border-color:var(--warn)">
+    <b>{{if .Reset}}已重設 {{.Username}} 的密碼{{else}}已建立帳號 {{.Username}}{{end}}</b> — 請把這組臨時密碼交給本人（只顯示這一次，對方登入後須自行更改）：
+    <div class="secret"><span>{{.Password}}</span><span class="spacer"></span><button class="btn sm" type="button" data-copy="{{.Password}}">複製</button></div>
+  </div>{{end}}
+  <details class="card pad" style="margin-bottom:16px" {{if .Error}}open{{end}}><summary style="cursor:pointer"><b>＋ 新增帳號</b></summary>
+    <form method="post" action="/admin/users" class="inline-form" style="margin-top:12px">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <div><label for="nu">帳號（小寫英數）</label><input id="nu" name="username" required pattern="[a-z0-9][a-z0-9_-]{0,31}" autocomplete="off"></div>
+      <div><label for="nd">顯示名稱</label><input id="nd" name="display_name" required maxlength="50"></div>
+      <div><label for="nr">角色</label><select id="nr" name="role"><option value="user">一般使用者</option><option value="admin">管理者</option></select></div>
+      <button class="btn primary">建立並產生臨時密碼</button>
+    </form>
+  </details>
+  <div class="card"><table>
+    <thead><tr><th>帳號</th><th>顯示名稱</th><th>角色</th><th>狀態</th><th>頁面</th><th style="text-align:right">操作</th></tr></thead>
+    <tbody>{{range .Data.Users}}<tr>
+      <td class="path">{{.Username}}</td><td>{{.DisplayName}}</td>
+      <td>{{if eq .Role "admin"}}<span class="pill adm">admin</span>{{else}}<span class="pill off">user</span>{{end}}</td>
+      <td>{{if .Disabled}}<span class="pill off">已停用</span>{{else if .MustChange}}<span class="pill warn">待改密碼</span>{{else}}<span class="pill ok">啟用</span>{{end}}</td>
+      <td>{{.PageCount}}</td>
+      <td class="actions">
+        {{if not .Disabled}}<form method="post" action="/admin/users/{{.ID}}/reset-password" data-confirm="重設 {{.DisplayName}} 的密碼？對方會被登出，所有 token 失效。"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm">重設密碼</button></form>{{end}}
+        {{if .PageCount}}<a class="btn sm" href="/admin/users/{{.ID}}/transfer-pages">轉移頁面…</a>{{end}}
+        {{if ne .ID $.Data.SelfID}}{{if .Disabled}}<form method="post" action="/admin/users/{{.ID}}/enable"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm">啟用</button></form>
+        {{else}}<form method="post" action="/admin/users/{{.ID}}/disable" data-confirm="停用 {{.DisplayName}}？對方會立即登出，token 失效；頁面保留。"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm danger">停用</button></form>{{end}}{{end}}
+      </td></tr>{{end}}</tbody></table></div>
+</main>{{end}}

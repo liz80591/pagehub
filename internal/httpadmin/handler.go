@@ -67,6 +67,7 @@ func New(d Deps) http.Handler {
 func (s *server) routes() {
 	m := s.mux
 	m.Handle("GET /_static/", web.Static())
+	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	m.HandleFunc("GET /login", s.loginPage)
 	m.HandleFunc("POST /login", s.loginSubmit)
 	m.Handle("POST /logout", s.web(s.logout, mutation|allowMustChange))
@@ -97,14 +98,19 @@ func reqID(r *http.Request) string {
 	return id
 }
 
-const csp = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:; object-src 'none'"
+// Inline style attributes are allowed (static layout tweaks in templates);
+// scripts stay 'self' only.
+const csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:; object-src 'none'"
 
 func (s *server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		// Not "no-referrer": with it browsers send "Origin: null" on form
+		// POSTs, which the same-origin check must reject. "same-origin"
+		// still sends nothing to the view port (another origin).
+		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", csp)
 		next.ServeHTTP(w, r)
