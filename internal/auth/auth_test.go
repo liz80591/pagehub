@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -82,5 +83,31 @@ func TestThrottle(t *testing.T) {
 func TestEqual(t *testing.T) {
 	if !Equal("abc", "abc") || Equal("abc", "abd") || Equal("", "x") || Equal("", "") {
 		t.Fatal("Equal")
+	}
+}
+
+// Codex M2 P2: the limiter's table has a hard size; new keys beyond it are
+// refused until windows expire.
+func TestLimiterHardCap(t *testing.T) {
+	now := time.Now()
+	l := NewLimiter(5, time.Minute, func() time.Time { return now })
+	l.maxKeys = 100
+	for i := 0; i < 100; i++ {
+		if !l.Allow(fmt.Sprint(i)) {
+			t.Fatal("refused under cap", i)
+		}
+	}
+	if l.Allow("new") {
+		t.Fatal("accepted a key beyond the cap")
+	}
+	if !l.Allow("5") {
+		t.Fatal("existing key refused")
+	}
+	now = now.Add(time.Minute)
+	if !l.Allow("new") {
+		t.Fatal("stale windows not reclaimed")
+	}
+	if len(l.start) > 100 {
+		t.Fatalf("table grew to %d", len(l.start))
 	}
 }

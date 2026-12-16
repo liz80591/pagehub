@@ -39,6 +39,7 @@ type Config struct {
 	MaxUserUploads int           // default 3
 	MaxTmpBytes    int64         // default 2 GiB
 	MaxAnalyses    int           // default 2
+	MaxReceives    int           // concurrent request bodies being received; default 4
 }
 
 // Service implements the business operations.
@@ -49,6 +50,7 @@ type Service struct {
 	log    *slog.Logger
 	now    func() time.Time
 	sem    chan struct{}
+	recv   chan struct{} // receive slots (spools)
 	broken atomic.Bool
 
 	// admitMu guards inflight, upload admission/handoff and the sweeper's tmp
@@ -87,6 +89,9 @@ func New(c Config) *Service {
 	if c.MaxTmpBytes == 0 {
 		c.MaxTmpBytes = 2 << 30
 	}
+	if c.MaxReceives == 0 {
+		c.MaxReceives = 4
+	}
 	if c.MaxAnalyses == 0 {
 		c.MaxAnalyses = 2
 	}
@@ -95,7 +100,7 @@ func New(c Config) *Service {
 	}
 	return &Service{
 		cfg: c, db: c.DB, mu: c.Mu, log: c.Logger, now: c.Now,
-		sem: make(chan struct{}, c.MaxAnalyses), inflight: map[string]inflight{},
+		sem: make(chan struct{}, c.MaxAnalyses), recv: make(chan struct{}, c.MaxReceives), inflight: map[string]inflight{},
 	}
 }
 
@@ -232,3 +237,6 @@ func exists(p string) (bool, error) {
 // Broken reports that the content store may be inconsistent; the view port
 // must stop serving content and writes are refused until restart.
 func (s *Service) Broken() bool { return s.broken.Load() }
+
+// SetNowForTest replaces the clock (tests in other packages).
+func (s *Service) SetNowForTest(f func() time.Time) { s.now = f; s.cfg.Now = f }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -400,7 +401,7 @@ func (e *tenv) api(acc service.Account) apiClient {
 
 type mpPart struct{ field, filename, body string }
 
-func multipartBody(t *testing.T, parts ...mpPart) (io.Reader, string) {
+func multipartForm(t *testing.T, parts ...mpPart) (io.Reader, string) {
 	var b bytes.Buffer
 	w := multipart.NewWriter(&b)
 	for _, p := range parts {
@@ -466,7 +467,7 @@ func TestAPIPublishFlow(t *testing.T) {
 	lee := e.user("lee", domain.RoleUser)
 	a := e.api(wang)
 	pub := func(parts ...mpPart) (*httptest.ResponseRecorder, map[string]any) {
-		body, ct := multipartBody(t, parts...)
+		body, ct := multipartForm(t, parts...)
 		rec := a.req("POST", "/api/v1/publish", body, ct)
 		return rec, decode(t, rec)
 	}
@@ -514,7 +515,7 @@ func TestAPIPublishFlow(t *testing.T) {
 		t.Errorf("invalid path: %d %v", rec.Code, m)
 	}
 	lp := e.api(lee)
-	body, ct := multipartBody(t, mpPart{"path", "", "em/q4"}, mpPart{"overwrite", "", "true"}, mpPart{"file", "a.html", "x"})
+	body, ct := multipartForm(t, mpPart{"path", "", "em/q4"}, mpPart{"overwrite", "", "true"}, mpPart{"file", "a.html", "x"})
 	if rec := lp.req("POST", "/api/v1/publish", body, ct); rec.Code != 409 || decode(t, rec)["error"] != "path_conflict" {
 		t.Errorf("other's page: %d", rec.Code)
 	}
@@ -534,7 +535,7 @@ func TestAPIUploadTooLarge(t *testing.T) {
 	wang := e.user("wang", domain.RoleUser)
 	a := e.api(wang)
 	big := strings.Repeat("x", int(e.svc.Limits().RawBytes)+10)
-	body, ct := multipartBody(t, mpPart{"path", "", "big"}, mpPart{"file", "a.html", big})
+	body, ct := multipartForm(t, mpPart{"path", "", "big"}, mpPart{"file", "a.html", big})
 	rec := a.req("POST", "/api/v1/publish", body, ct)
 	if rec.Code != 413 || decode(t, rec)["error"] != "upload_too_large" {
 		t.Fatalf("too large: %d %s", rec.Code, rec.Body.String()[:min(200, rec.Body.Len())])
@@ -546,7 +547,7 @@ func TestAPICheckAndPages(t *testing.T) {
 	wang := e.user("wang", domain.RoleUser)
 	a := e.api(wang)
 	for _, p := range []string{"a", "b", "c"} {
-		body, ct := multipartBody(t, mpPart{"path", "", p}, mpPart{"file", "x.html", "<title>" + p + "</title>"})
+		body, ct := multipartForm(t, mpPart{"path", "", p}, mpPart{"file", "x.html", "<title>" + p + "</title>"})
 		if rec := a.req("POST", "/api/v1/publish", body, ct); rec.Code != 201 {
 			t.Fatal(rec.Body.String())
 		}
@@ -590,12 +591,15 @@ func TestWebDeletePermissions(t *testing.T) {
 		return id
 	}
 	p1, p2 := publish("p1"), publish("p2")
+	rev := func(id int64) string {
+		return fmt.Sprint(countRows(t, e, `SELECT revision FROM page_details WHERE node_id = ?`, id))
+	}
 	lee, leeCSRF := e.login("lee", "password-lee")
-	if rec := lee.post(fmt.Sprintf("/pages/%d/delete", p1), url.Values{"csrf_token": {leeCSRF}}, adminOrig); !strings.Contains(rec.Header().Get("Location"), "e=forbidden") {
+	if rec := lee.post(fmt.Sprintf("/pages/%d/delete", p1), url.Values{"csrf_token": {leeCSRF}, "expected_revision": {rev(p1)}}, adminOrig); !strings.Contains(rec.Header().Get("Location"), "e=forbidden") {
 		t.Fatalf("other user delete: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 	boss, bossCSRF := e.login("boss", "password-boss")
-	if rec := boss.post(fmt.Sprintf("/pages/%d/delete", p1), url.Values{"csrf_token": {bossCSRF}}, adminOrig); !strings.Contains(rec.Header().Get("Location"), "m=deleted") {
+	if rec := boss.post(fmt.Sprintf("/pages/%d/delete", p1), url.Values{"csrf_token": {bossCSRF}, "expected_revision": {rev(p1)}}, adminOrig); !strings.Contains(rec.Header().Get("Location"), "m=deleted") {
 		t.Fatalf("admin delete: %q", rec.Header().Get("Location"))
 	}
 	w, wCSRF := e.login("wang", "password-wang")
@@ -627,4 +631,125 @@ var _ = time.Second
 func readFile(p string) (string, error) {
 	b, err := os.ReadFile(p)
 	return string(b), err
+}
+
+// Codex M2 P1: ordinary web forms must not accept multipart bodies (Go
+// would spool them to the OS temp dir with no limit) or large bodies.
+func TestFormsRejectMultipartAndLargeBodies(t *testing.T) {
+	e := newTEnv(t)
+	e.user("wang", domain.RoleUser)
+	c, csrf := e.login("wang", "password-wang")
+	body, ct := multipartForm(t, mpPart{"csrf_token", "", csrf}, mpPart{"new_password", "", "x"}, mpPart{"blob", "big.bin", strings.Repeat("x", 1<<20)})
+	req := httptest.NewRequest("POST", "http://"+adminHost+"/password", body)
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("Origin", adminOrig)
+	if rec := c.do(req); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("multipart form: %d", rec.Code)
+	}
+	big := url.Values{"csrf_token": {csrf}, "pad": {strings.Repeat("x", 100<<10)}}
+	if rec := c.post("/password", big, adminOrig); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("large form: %d", rec.Code)
+	}
+	lc := e.client()
+	lc.get("/login")
+	req = httptest.NewRequest("POST", "http://"+adminHost+"/login", strings.NewReader("x"))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=zz")
+	req.Header.Set("Origin", adminOrig)
+	if rec := lc.do(req); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("multipart login: %d", rec.Code)
+	}
+}
+
+// Codex M2 P2: refuse a part beyond the file-count limit before spooling it.
+func TestAPIMultipartFileCountLimit(t *testing.T) {
+	e := newTEnv(t)
+	wang := e.user("wang", domain.RoleUser)
+	a := e.api(wang)
+	parts := []mpPart{{"path", "", "many"}}
+	for i := 0; i <= e.svc.Limits().Files; i++ {
+		parts = append(parts, mpPart{"files", fmt.Sprintf("f%d.html", i), ""})
+	}
+	body, ct := multipartForm(t, parts...)
+	rec := a.req("POST", "/api/v1/publish", body, ct)
+	if rec.Code != 413 || decode(t, rec)["error"] != "upload_too_large" {
+		t.Fatalf("too many files: %d %s", rec.Code, rec.Body.String())
+	}
+	ents, _ := os.ReadDir(filepath.Join(e.dir, "tmp"))
+	if len(ents) != 0 {
+		t.Fatalf("spool left behind: %d entries", len(ents))
+	}
+}
+
+// Codex M2 P2: a narrower-path tossed cookie must be cleared too, or the
+// user is logged out again every time they open that path.
+func TestDuplicateCookieClearedAtRequestPath(t *testing.T) {
+	e := newTEnv(t)
+	e.user("wang", domain.RoleUser)
+	c, _ := e.login("wang", "password-wang")
+	c.extra = []*http.Cookie{{Name: sessionCookie, Value: "tossed"}}
+	rec := c.get("/password")
+	var paths []string
+	for _, ck := range rec.Result().Cookies() {
+		if ck.Name == sessionCookie && ck.MaxAge < 0 {
+			paths = append(paths, ck.Path)
+		}
+	}
+	if !slices.Contains(paths, "/") || !slices.Contains(paths, "/password") {
+		t.Fatalf("cleared paths = %v", paths)
+	}
+}
+
+// Codex M2 P2: the web delete form must carry a revision.
+func TestWebDeleteRequiresRevision(t *testing.T) {
+	e := newTEnv(t)
+	wang := e.user("wang", domain.RoleUser)
+	e.svc.PublishDirect(bg, domain.Actor{UserID: wang.ID, Role: domain.RoleUser, Source: domain.SourceAPI},
+		service.Source{Name: "a.html", File: strings.NewReader("x"), Size: 1}, service.PublishCommand{Path: "p"})
+	var id int64
+	e.db.QueryRow(`SELECT id FROM nodes WHERE path='p'`).Scan(&id)
+	c, csrf := e.login("wang", "password-wang")
+	rec := c.post(fmt.Sprintf("/pages/%d/delete", id), url.Values{"csrf_token": {csrf}}, adminOrig)
+	if !strings.Contains(rec.Header().Get("Location"), "e=invalid_request") {
+		t.Fatalf("no revision: %q", rec.Header().Get("Location"))
+	}
+	if countRows(t, e, `SELECT count(*) FROM nodes WHERE path='p'`) != 1 {
+		t.Fatal("deleted without a revision")
+	}
+}
+
+// Codex M2 P2: sliding expiry must reach the browser cookie.
+func TestSessionCookieRefreshedOnRenewal(t *testing.T) {
+	e := newTEnv(t)
+	e.user("wang", domain.RoleUser)
+	now := time.Now()
+	e.svc.SetNowForTest(func() time.Time { return now })
+	c, _ := e.login("wang", "password-wang")
+	now = now.Add(2 * time.Hour)
+	rec := c.get("/")
+	var got *http.Cookie
+	for _, ck := range rec.Result().Cookies() {
+		if ck.Name == sessionCookie {
+			got = ck
+		}
+	}
+	if got == nil || got.MaxAge <= 0 {
+		t.Fatalf("cookie not refreshed: %+v", got)
+	}
+}
+
+// Codex M2 P2: unauthenticated API callers are limited per IP, so rotating
+// bogus tokens does not get a fresh allowance each time.
+func TestAPIPreAuthRateLimit(t *testing.T) {
+	e := newTEnv(t)
+	limited := false
+	for i := 0; i < 400; i++ {
+		rec := (apiClient{e: e, token: fmt.Sprintf("ph_bogus%d", i)}).req("GET", "/api/v1/whoami", nil, "")
+		if rec.Code == 429 {
+			limited = true
+			break
+		}
+	}
+	if !limited {
+		t.Fatal("rotating bogus tokens never hit a limit")
+	}
 }

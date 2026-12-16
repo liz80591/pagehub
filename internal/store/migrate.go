@@ -20,7 +20,7 @@ var migrationFS embed.FS
 var ErrSchemaTooNew = errors.New("database schema is newer than this pagehub binary; upgrade pagehub")
 
 // SchemaVersion is the highest migration this binary knows.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 type migration struct {
 	version int

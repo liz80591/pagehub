@@ -49,7 +49,7 @@ func rawFilename(p interface{ FormName() string }, header string) (string, bool)
 // parseUpload spools a multipart body. allowed lists the accepted text
 // fields; allowMulti permits repeated "files" parts. Unknown fields,
 // repeated singletons and mixing file/files are refused (§18.3).
-func (s *server) parseUpload(w http.ResponseWriter, r *http.Request, allowed map[string]bool, allowMulti bool) (*upload, func(), error) {
+func (s *server) parseUpload(w http.ResponseWriter, r *http.Request, actor domain.Actor, allowed map[string]bool, allowMulti bool) (*upload, func(), error) {
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Now().Add(uploadDeadline))
 	lim := s.Svc.Limits()
@@ -58,7 +58,7 @@ func (s *server) parseUpload(w http.ResponseWriter, r *http.Request, allowed map
 	if err != nil {
 		return nil, nil, badReq("請以 multipart/form-data 上傳。")
 	}
-	dir, release, err := s.Svc.NewSpool()
+	dir, release, err := s.Svc.NewSpool(r.Context(), actor)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -89,6 +89,10 @@ func (s *server) parseUpload(w http.ResponseWriter, r *http.Request, allowed map
 			default:
 				part.Close()
 				return fail(badReq("檔案欄位只能是一個 file，或多個 files，不可混用。"))
+			}
+			if len(up.files) >= lim.Files {
+				part.Close()
+				return fail(domain.E(domain.CodeUploadTooLarge, "檔案數量超過上限。"))
 			}
 			p := filepath.Join(dir, strconv.Itoa(len(up.files)+1))
 			n, err := spoolPart(p, part, lim.RawBytes-raw)

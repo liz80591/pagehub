@@ -2,8 +2,12 @@ package httpadmin
 
 import (
 	"context"
+	"errors"
+	"mime"
+	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"pagehub/internal/auth"
@@ -40,12 +44,61 @@ const (
 	mutation        webOpt = 1 << iota // Origin + CSRF required
 	allowMustChange                    // reachable before the forced password change
 	adminOnly
-	jsonErrors // fetch endpoints: errors as JSON, no redirects
+	jsonErrors    // fetch endpoints: errors as JSON, no redirects
+	multipartBody // the handler reads a multipart body itself (uploads)
 )
+
+const maxFormBytes = 64 << 10
+
+// readForm accepts only a small URL-encoded body (Codex M2 P1: otherwise
+// PostFormValue would accept multipart and spool files to the OS temp dir).
+// It returns the HTTP status to answer with, or 0.
+func readForm(w http.ResponseWriter, r *http.Request) (int, string) {
+	if r.Method != http.MethodPost {
+		return 0, ""
+	}
+	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if ct != "application/x-www-form-urlencoded" && !(ct == "" && r.ContentLength == 0) {
+		return http.StatusUnsupportedMediaType, "表單格式不正確。"
+	}
+	http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	if err := r.ParseForm(); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return http.StatusRequestEntityTooLarge, "表單內容過大。"
+		}
+		return http.StatusBadRequest, "表單格式不正確。"
+	}
+	return 0, ""
+}
 
 func setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: int(sessionCookieAge / time.Second)})
+}
+
+// clearSessionCookies expires pagehub_session at "/" and at every prefix of
+// the request path, host-only and (for a hostname) with Domain, so a cookie
+// planted at a narrower path or a parent domain does not survive re-login
+// (Codex M2 P2).
+func clearSessionCookies(w http.ResponseWriter, r *http.Request) {
+	paths := []string{"/"}
+	segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	for i := range segs {
+		if segs[i] == "" {
+			break
+		}
+		p := "/" + strings.Join(segs[:i+1], "/")
+		paths = append(paths, p, p+"/")
+	}
+	host := hostOnly(r.Host)
+	for _, p := range paths {
+		clearCookie(w, sessionCookie, p)
+		if net.ParseIP(host) == nil && host != "" {
+			http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: p, Domain: host, MaxAge: -1})
+		}
+	}
 }
 
 func clearCookie(w http.ResponseWriter, name, path string) {
@@ -109,14 +162,22 @@ func (s *server) web(h http.HandlerFunc, opt webOpt) http.Handler {
 			}
 			s.errorPage(w, r, status, "無法完成", msg)
 		}
+		if opt&multipartBody == 0 {
+			if status, msg := readForm(w, r); status != 0 {
+				fail(status, "invalid_request", msg)
+				return
+			}
+		}
 		token, dup := sessionToken(r)
 		if dup {
 			// Possibly a cookie planted by a published page: end every
 			// session presented and make the user log in again.
 			for _, t := range sessionTokens(r) {
-				s.Svc.DeleteSession(r.Context(), t)
+				if err := s.Svc.DeleteSession(r.Context(), t); err != nil {
+					s.logErr(r, err)
+				}
 			}
-			clearCookie(w, sessionCookie, "/")
+			clearSessionCookies(w, r)
 			if opt&jsonErrors != 0 {
 				writeJSONError(w, r, apiErr(401, "unauthorized", "登入狀態異常，請重新登入。"))
 				return
@@ -153,6 +214,9 @@ func (s *server) web(h http.HandlerFunc, opt webOpt) http.Handler {
 		if opt&adminOnly != 0 && acc.Role != domain.RoleAdmin {
 			fail(http.StatusForbidden, "forbidden", "只有管理者可以使用這個頁面。")
 			return
+		}
+		if sess.Renewed {
+			setSessionCookie(w, token)
 		}
 		u := &ctxUser{acc: acc, sess: sess, token: token}
 		h(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
@@ -194,7 +258,10 @@ func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if status, msg := readForm(w, r); status != 0 {
+		http.Error(w, msg, status)
+		return
+	}
 	username := r.PostFormValue("username")
 	again := func(status int, msg string) {
 		csrf := auth.NewSecret()
@@ -222,9 +289,13 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never reuse a session that arrived with the request (§5 cookie tossing).
 	for _, old := range sessionTokens(r) {
-		s.Svc.DeleteSession(r.Context(), old)
+		if err := s.Svc.DeleteSession(r.Context(), old); err != nil {
+			s.logErr(r, err)
+			again(http.StatusInternalServerError, "伺服器內部錯誤。")
+			return
+		}
 	}
-	token, _, err := s.Svc.CreateSession(r.Context(), acc.ID)
+	token, _, err := s.Svc.CreateSession(r.Context(), acc)
 	if err != nil {
 		again(http.StatusInternalServerError, "伺服器內部錯誤。")
 		return
@@ -240,7 +311,11 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	u, _ := userFrom(r)
-	s.Svc.DeleteSession(r.Context(), u.token)
+	if err := s.Svc.DeleteSession(r.Context(), u.token); err != nil {
+		s.logErr(r, err)
+		s.errorPage(w, r, http.StatusInternalServerError, "登出失敗", "伺服器無法結束登入狀態，請稍後再試或通知管理者。")
+		return
+	}
 	clearCookie(w, sessionCookie, "/")
 	http.Redirect(w, r, "/login?m=loggedout", http.StatusSeeOther)
 }
@@ -261,13 +336,14 @@ func (s *server) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "兩次輸入的新密碼不一致。")
 		return
 	}
-	if err := s.Svc.ChangePassword(r.Context(), actorOf(u), r.PostFormValue("old_password"), newPw); err != nil {
+	acc, err := s.Svc.ChangePassword(r.Context(), actorOf(u), u.token, r.PostFormValue("old_password"), newPw)
+	if err != nil {
 		status, _, msg := errorInfo(err)
 		fail(status, msg)
 		return
 	}
 	// All sessions were revoked; continue with a fresh one.
-	token, _, err := s.Svc.CreateSession(r.Context(), u.acc.ID)
+	token, _, err := s.Svc.CreateSession(r.Context(), acc)
 	if err != nil {
 		fail(http.StatusInternalServerError, "伺服器內部錯誤。")
 		return

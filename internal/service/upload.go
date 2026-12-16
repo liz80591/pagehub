@@ -228,18 +228,55 @@ func (s *Service) loadUpload(ctx context.Context, q querier, a domain.Actor, id 
 	return &p, nil
 }
 
-// NewSpool creates a private scratch directory under tmp/ for receiving a
-// multipart body before analysis. It is protected from the sweeper until
-// release, and counted against the temporary-space quota.
-func (s *Service) NewSpool() (string, func(), error) {
+// spoolOverhead is reserved on top of RawBytes for multipart framing.
+const spoolOverhead = 4 << 20
+
+// NewSpool admits receiving one request body into a private scratch
+// directory under tmp/. Admission happens before any byte is written: a
+// receive slot, the per-user pending count, the temporary-space quota and
+// free disk space (Codex M2 review). The directory is protected from the
+// sweeper and counted against the quota until release.
+func (s *Service) NewSpool(ctx context.Context, a domain.Actor) (string, func(), error) {
+	a, _, err := s.authorize(ctx, s.db, a)
+	if err != nil {
+		return "", nil, err
+	}
+	select {
+	case s.recv <- struct{}{}:
+	default:
+		return "", nil, domain.E(domain.CodeServerBusy, "伺服器忙碌中，請稍後再試。")
+	}
 	s.admitMu.Lock()
 	defer s.admitMu.Unlock()
+	fail := func(err error) (string, func(), error) { <-s.recv; return "", nil, err }
+	size := s.cfg.Limits.RawBytes + spoolOverhead
+	var mine int
+	var reserved int64
+	for _, f := range s.inflight {
+		if f.user == a.UserID {
+			mine++
+		}
+		reserved += f.size
+	}
+	if mine >= s.cfg.MaxUserUploads {
+		return fail(domain.E(domain.CodeUploadQuotaExceeded, "同時進行的上傳太多，請等前一個完成。"))
+	}
+	used, err := s.scratchUsage()
+	if err != nil {
+		return fail(internal(err))
+	}
+	if used+reserved+size > s.cfg.MaxTmpBytes {
+		return fail(domain.E(domain.CodeServerBusy, "伺服器暫存空間已滿，請稍後再試。"))
+	}
+	if free, err := content.FreeBytes(s.dir(storage.TmpDir)); err != nil || free < uint64(size)+uint64(s.cfg.Limits.ReserveBytes) {
+		return fail(domain.E(domain.CodeStorageUnavailable, "伺服器磁碟空間不足，請通知管理者。"))
+	}
 	id := "spool-" + newID()
 	dir := s.dir(storage.TmpDir, id)
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", nil, internal(err)
+		return fail(internal(err))
 	}
-	s.inflight[id] = inflight{size: s.cfg.Limits.RawBytes}
+	s.inflight[id] = inflight{user: a.UserID, size: size}
 	var once sync.Once
 	return dir, func() {
 		once.Do(func() {
@@ -247,6 +284,7 @@ func (s *Service) NewSpool() (string, func(), error) {
 			s.admitMu.Lock()
 			delete(s.inflight, id)
 			s.admitMu.Unlock()
+			<-s.recv
 		})
 	}, nil
 }

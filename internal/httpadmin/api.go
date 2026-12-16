@@ -37,6 +37,10 @@ func (s *server) api() http.Handler {
 			m.ServeHTTP(w, r)
 			return
 		}
+		if !s.apiIPLimit.Allow(clientIP(r)) {
+			writeJSONError(w, r, apiErr(429, "rate_limited", "請求太頻繁，請稍後再試。"))
+			return
+		}
 		h := r.Header.Get("Authorization")
 		token, ok := strings.CutPrefix(h, "Bearer ")
 		if !ok || token == "" {
@@ -131,7 +135,7 @@ func (s *server) apiPublish(w http.ResponseWriter, r *http.Request) {
 		s.logErr(r, err)
 		writeJSONError(w, r, toAPIError(err))
 	}
-	up, release, err := s.parseUpload(w, r, publishFields, true)
+	up, release, err := s.parseUpload(w, r, u.actor, publishFields, true)
 	if err != nil {
 		fail(err)
 		return

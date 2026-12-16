@@ -66,10 +66,10 @@ func TestAccountLifecycle(t *testing.T) {
 	wantCode(t, err, domain.CodeForbidden)
 	_, _, err = e.svc.CreateToken(ctx, mei, "laptop")
 	wantCode(t, err, domain.CodeForbidden)
-	wantCode(t, e.svc.ChangePassword(ctx, mei, "", pw), domain.CodeInvalidRequest) // same as one-time password
-	wantCode(t, e.svc.ChangePassword(ctx, mei, pw, "short"), domain.CodeInvalidRequest)
-	tok1, _, _ := e.svc.CreateSession(ctx, acc.ID)
-	if err := e.svc.ChangePassword(ctx, mei, pw, "new-password-1"); err != nil {
+	wantCode(t, e.changePw(mei, "", pw), domain.CodeInvalidRequest) // same as one-time password
+	wantCode(t, e.changePw(mei, pw, "short"), domain.CodeInvalidRequest)
+	tok1, _, _ := e.svc.CreateSession(ctx, e.acct(acc.ID))
+	if err := e.changePw(mei, pw, "new-password-1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, ok, _ := e.svc.SessionUser(ctx, tok1); ok {
@@ -79,7 +79,7 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A voluntary change needs the current password.
-	wantCode(t, e.svc.ChangePassword(ctx, mei, "wrong-old", "new-password-9"), domain.CodeInvalidRequest)
+	wantCode(t, e.changePw(mei, "wrong-old", "new-password-9"), domain.CodeInvalidRequest)
 
 	// Tokens.
 	plain, info, err := e.svc.CreateToken(ctx, mei, "我的 MacBook")
@@ -94,7 +94,7 @@ func TestAccountLifecycle(t *testing.T) {
 	wantCode(t, err, domain.CodeUnauthorized)
 
 	// Reset revokes sessions and tokens and forces a change.
-	sess, _, _ := e.svc.CreateSession(ctx, acc.ID)
+	sess, _, _ := e.svc.CreateSession(ctx, e.acct(acc.ID))
 	pw2, err := e.svc.ResetPassword(ctx, e.admin, acc.ID)
 	if err != nil || pw2 == "" {
 		t.Fatal(err)
@@ -106,11 +106,11 @@ func TestAccountLifecycle(t *testing.T) {
 	wantCode(t, err, domain.CodeUnauthorized)
 
 	// Disable revokes, and re-enable does not restore credentials.
-	if err := e.svc.ChangePassword(ctx, mei, "", "new-password-2"); err != nil { // forced: no old password
+	if err := e.changePw(mei, "", "new-password-2"); err != nil { // forced: no old password
 		t.Fatal(err)
 	}
 	plain2, _, _ := e.svc.CreateToken(ctx, mei, "t2")
-	sess2, _, _ := e.svc.CreateSession(ctx, acc.ID)
+	sess2, _, _ := e.svc.CreateSession(ctx, e.acct(acc.ID))
 	if err := e.svc.SetDisabled(ctx, e.admin, acc.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestAdminSafeguards(t *testing.T) {
 
 func TestSessionsSlideAndExpire(t *testing.T) {
 	e := newEnv(t)
-	tok, csrf, err := e.svc.CreateSession(ctx, e.wang.UserID)
+	tok, csrf, err := e.svc.CreateSession(ctx, e.acct(e.wang.UserID))
 	if err != nil || csrf == "" {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestSessionsSlideAndExpire(t *testing.T) {
 	if _, _, ok, _ := e.svc.SessionUser(ctx, tok); ok {
 		t.Fatal("expired session accepted")
 	}
-	tok2, _, _ := e.svc.CreateSession(ctx, e.wang.UserID)
+	tok2, _, _ := e.svc.CreateSession(ctx, e.acct(e.wang.UserID))
 	e.svc.DeleteSession(ctx, tok2)
 	if _, _, ok, _ := e.svc.SessionUser(ctx, tok2); ok {
 		t.Fatal("deleted session accepted")
@@ -202,4 +202,98 @@ func TestListUsersCountsPages(t *testing.T) {
 	}
 	_, err = e.svc.ListUsers(ctx, e.wang)
 	wantCode(t, err, domain.CodeForbidden)
+}
+
+// acct reads an account (with its current credential version).
+func (e *env) acct(id int64) Account {
+	e.t.Helper()
+	a, ok, err := e.svc.account(ctx, e.db, id)
+	if err != nil || !ok {
+		e.t.Fatalf("account %d: %v", id, err)
+	}
+	return a
+}
+
+// changePw changes a password from a fresh, valid session.
+func (e *env) changePw(a domain.Actor, oldPw, newPw string) error {
+	tok, _, err := e.svc.CreateSession(ctx, e.acct(a.UserID))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	_, err = e.svc.ChangePassword(ctx, a, tok, oldPw, newPw)
+	return err
+}
+
+// Codex M2 P1: a login whose bcrypt check raced a password change must not
+// get a session afterwards.
+func TestSessionNotIssuedAfterCredentialChange(t *testing.T) {
+	e := newEnv(t)
+	boss, _ := e.svc.BootstrapAdmin(ctx, "boss", "老闆", "s3cret-pass")
+	for name, change := range map[string]func(){
+		"reset":   func() { e.svc.ResetPassword(ctx, e.admin, boss.ID) },
+		"cli":     func() { e.svc.SetPasswordCLI(ctx, "boss", "other-pass-1") },
+		"disable": func() { e.svc.SetDisabled(ctx, e.admin, boss.ID, true); e.svc.SetDisabled(ctx, e.admin, boss.ID, false) },
+	} {
+		e.svc.SetPasswordCLI(ctx, "boss", "s3cret-pass")
+		acc, err := e.svc.Login(ctx, "boss", "s3cret-pass")
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		change() // happens while the login request is still in flight
+		_, _, err = e.svc.CreateSession(ctx, acc)
+		wantCode(t, err, domain.CodeUnauthorized)
+	}
+}
+
+// Codex M2 P1: a request whose session was revoked (reset) while it was in
+// flight cannot then use the forced-change path to set a password.
+func TestChangePasswordNeedsLiveSession(t *testing.T) {
+	e := newEnv(t)
+	acc, pw, _ := e.svc.CreateUser(ctx, e.admin, "mei", "小美", domain.RoleUser)
+	mei := domain.Actor{UserID: acc.ID, Role: domain.RoleUser, Source: domain.SourceWeb}
+	tok, _, err := e.svc.CreateSession(ctx, e.acct(acc.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ResetPassword(ctx, e.admin, acc.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.svc.ChangePassword(ctx, mei, tok, "", "attacker-pass")
+	wantCode(t, err, domain.CodeUnauthorized)
+	_, err = e.svc.ChangePassword(ctx, mei, "", "", "attacker-pass")
+	wantCode(t, err, domain.CodeUnauthorized)
+	_ = pw
+	// A live session works and returns the account to start a new session.
+	tok2, _, _ := e.svc.CreateSession(ctx, e.acct(acc.ID))
+	got, err := e.svc.ChangePassword(ctx, mei, tok2, "", "brand-new-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.svc.CreateSession(ctx, got); err != nil {
+		t.Fatalf("session after change: %v", err)
+	}
+}
+
+func TestDeleteSessionReportsFailure(t *testing.T) {
+	e := newEnv(t)
+	tok, _, _ := e.svc.CreateSession(ctx, e.acct(e.wang.UserID))
+	if err := e.svc.DeleteSession(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	e.db.Close()
+	if err := e.svc.DeleteSession(ctx, tok); err == nil {
+		t.Fatal("DeleteSession hid a database failure")
+	}
+}
+
+func TestSessionRenewedFlag(t *testing.T) {
+	e := newEnv(t)
+	tok, _, _ := e.svc.CreateSession(ctx, e.acct(e.wang.UserID))
+	if s, _, _, _ := e.svc.SessionUser(ctx, tok); s.Renewed {
+		t.Fatal("renewed immediately")
+	}
+	e.now = e.now.Add(2 * time.Hour)
+	if s, _, _, _ := e.svc.SessionUser(ctx, tok); !s.Renewed || !s.ExpiresAt.Equal(e.now.Add(7*24*time.Hour)) {
+		t.Fatalf("not renewed: %+v", s)
+	}
 }

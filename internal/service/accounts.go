@@ -23,6 +23,7 @@ type Account struct {
 	Disabled    bool        `json:"-"`
 	MustChange  bool        `json:"-"`
 	PageCount   int         `json:"-"`
+	CredVersion int64       `json:"-"` // credential_version when read
 	CreatedAt   time.Time   `json:"-"`
 }
 
@@ -31,6 +32,7 @@ type Session struct {
 	UserID    int64
 	CSRF      string
 	ExpiresAt time.Time
+	Renewed   bool // expiry moved on this request; refresh the cookie
 }
 
 // TokenInfo describes an API token (never the token itself).
@@ -84,13 +86,13 @@ func scanAccount(row interface{ Scan(...any) error }) (Account, error) {
 	var a Account
 	var role string
 	var created int64
-	err := row.Scan(&a.ID, &a.Username, &a.DisplayName, &role, &a.Disabled, &a.MustChange, &created)
+	err := row.Scan(&a.ID, &a.Username, &a.DisplayName, &role, &a.Disabled, &a.MustChange, &created, &a.CredVersion)
 	a.Role = domain.Role(role)
 	a.CreatedAt = time.UnixMilli(created).UTC()
 	return a, err
 }
 
-const accountCols = `id, username, display_name, role, disabled, must_change_password, created_at`
+const accountCols = `id, username, display_name, role, disabled, must_change_password, created_at, credential_version`
 
 func (s *Service) account(ctx context.Context, q querier, id int64) (Account, bool, error) {
 	a, err := scanAccount(q.QueryRowContext(ctx, `SELECT `+accountCols+` FROM users WHERE id = ?`, id))
@@ -194,7 +196,13 @@ func (s *Service) SetPasswordCLI(ctx context.Context, username, password string)
 	})
 }
 
+// revokeCredentials ends sessions (and optionally tokens) and bumps the
+// credential version, so anything verified against the old credentials can
+// no longer be committed.
 func revokeCredentials(ctx context.Context, tx *sql.Tx, userID, now int64, tokens bool) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET credential_version = credential_version + 1 WHERE id = ?`, userID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
@@ -319,35 +327,46 @@ func (s *Service) SetDisabled(ctx context.Context, a domain.Actor, userID int64,
 	})
 }
 
-// ChangePassword changes the actor's own password and revokes all of their
-// sessions (the handler issues a fresh one). Allowed while must_change is
-// set; then the current password is not asked again.
-func (s *Service) ChangePassword(ctx context.Context, a domain.Actor, oldPw, newPw string) error {
+// ChangePassword changes the actor's own password from the web session
+// sessionToken and revokes all of their sessions; it returns the updated
+// account so the caller can start a fresh session. Allowed while must_change
+// is set; then the current password is not asked again. The session and the
+// credentials read before hashing are re-checked in the commit transaction.
+func (s *Service) ChangePassword(ctx context.Context, a domain.Actor, sessionToken, oldPw, newPw string) (Account, error) {
 	var hash string
-	var disabled, mustChange bool
-	err := s.db.QueryRowContext(ctx, `SELECT password_hash, disabled, must_change_password FROM users WHERE id = ?`, a.UserID).Scan(&hash, &disabled, &mustChange)
-	if err != nil || disabled {
-		return domain.E(domain.CodeUnauthorized, "帳號不存在或已停用。")
+	acc, err := scanAccountWithHash(s.db.QueryRowContext(ctx, `SELECT `+accountCols+`, password_hash FROM users WHERE id = ?`, a.UserID), &hash)
+	if err != nil || acc.Disabled || sessionToken == "" {
+		return Account{}, domain.E(domain.CodeUnauthorized, "請重新登入。")
 	}
 	// A forced change follows a fresh login with the one-time password, so
 	// only a voluntary change asks for the current password again.
-	if !mustChange && !auth.VerifyPassword(hash, oldPw) {
-		return badRequest("目前的密碼不正確。")
+	if !acc.MustChange && !auth.VerifyPassword(hash, oldPw) {
+		return Account{}, badRequest("目前的密碼不正確。")
 	}
-	if mustChange && auth.VerifyPassword(hash, newPw) {
-		return badRequest("新密碼不能與目前的密碼相同。")
+	if acc.MustChange && auth.VerifyPassword(hash, newPw) {
+		return Account{}, badRequest("新密碼不能與目前的密碼相同。")
 	}
 	if err := passwordErr(newPw); err != nil {
-		return err
+		return Account{}, err
 	}
-	if !mustChange && oldPw == newPw {
-		return badRequest("新密碼不能與目前的密碼相同。")
+	if !acc.MustChange && oldPw == newPw {
+		return Account{}, badRequest("新密碼不能與目前的密碼相同。")
 	}
 	newHash, err := auth.HashPassword(newPw)
 	if err != nil {
-		return internal(err)
+		return Account{}, internal(err)
 	}
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	errStale := domain.E(domain.CodeUnauthorized, "登入狀態已失效（密碼可能已被重設），請重新登入。")
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		var live int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id
+			WHERE s.token_hash = ? AND s.user_id = ? AND s.expires_at > ? AND u.disabled = 0 AND u.credential_version = ?`,
+			auth.Hash(sessionToken), a.UserID, s.ms(), acc.CredVersion).Scan(&live); err != nil {
+			return err
+		}
+		if live == 0 {
+			return errStale
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?`, newHash, a.UserID); err != nil {
 			return err
 		}
@@ -356,6 +375,12 @@ func (s *Service) ChangePassword(ctx context.Context, a domain.Actor, oldPw, new
 		}
 		return audit(ctx, tx, s.ms(), a, "password_change", "", map[string]any{})
 	})
+	if err != nil {
+		return Account{}, err
+	}
+	acc.MustChange = false
+	acc.CredVersion++
+	return acc, nil
 }
 
 func (s *Service) auditPlain(ctx context.Context, a domain.Actor, action, target string, summary any) {
@@ -403,7 +428,7 @@ func scanAccountWithHash(row *sql.Row, hash *string) (Account, error) {
 	var a Account
 	var role string
 	var created int64
-	err := row.Scan(&a.ID, &a.Username, &a.DisplayName, &role, &a.Disabled, &a.MustChange, &created, hash)
+	err := row.Scan(&a.ID, &a.Username, &a.DisplayName, &role, &a.Disabled, &a.MustChange, &created, &a.CredVersion, hash)
 	a.Role = domain.Role(role)
 	a.CreatedAt = time.UnixMilli(created).UTC()
 	return a, err
@@ -446,7 +471,7 @@ func (s *Service) ListUsers(ctx context.Context, a domain.Actor) ([]Account, err
 		var acc Account
 		var role string
 		var created int64
-		if err := rows.Scan(&acc.ID, &acc.Username, &acc.DisplayName, &role, &acc.Disabled, &acc.MustChange, &created, &acc.PageCount); err != nil {
+		if err := rows.Scan(&acc.ID, &acc.Username, &acc.DisplayName, &role, &acc.Disabled, &acc.MustChange, &created, &acc.CredVersion, &acc.PageCount); err != nil {
 			return nil, internal(err)
 		}
 		acc.Role = domain.Role(role)
@@ -456,14 +481,20 @@ func (s *Service) ListUsers(ctx context.Context, a domain.Actor) ([]Account, err
 	return out, rows.Err()
 }
 
-// CreateSession starts a web session; only hashes are stored.
-func (s *Service) CreateSession(ctx context.Context, userID int64) (token, csrf string, err error) {
+// CreateSession starts a web session for acc, as verified by Login or
+// ChangePassword. It is refused if the account was disabled or its
+// credentials changed since then. Only hashes are stored.
+func (s *Service) CreateSession(ctx context.Context, acc Account) (token, csrf string, err error) {
 	token, csrf = auth.NewSecret(), auth.NewSecret()
 	now := s.now()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO sessions(token_hash, user_id, csrf_token, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
-		auth.Hash(token), userID, csrf, now.Add(sessionTTL).UnixMilli(), now.UnixMilli())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO sessions(token_hash, user_id, csrf_token, expires_at, created_at)
+		SELECT ?, id, ?, ?, ? FROM users WHERE id = ? AND disabled = 0 AND credential_version = ?`,
+		auth.Hash(token), csrf, now.Add(sessionTTL).UnixMilli(), now.UnixMilli(), acc.ID, acc.CredVersion)
 	if err != nil {
 		return "", "", internal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return "", "", domain.E(domain.CodeUnauthorized, "帳號狀態已變更，請重新登入。")
 	}
 	return token, csrf, nil
 }
@@ -490,8 +521,10 @@ func (s *Service) SessionUser(ctx context.Context, token string) (Session, Accou
 		return sess, Account{}, false, nil
 	}
 	if want := now.Add(sessionTTL).UnixMilli(); want-expires >= sessionRenewStep.Milliseconds() {
-		s.db.ExecContext(ctx, `UPDATE sessions SET expires_at = ? WHERE token_hash = ?`, want, h)
-		expires = want
+		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET expires_at = ? WHERE token_hash = ?`, want, h); err == nil {
+			expires = want
+			sess.Renewed = true
+		}
 	}
 	sess.ExpiresAt = time.UnixMilli(expires)
 	acc, ok, err := s.account(ctx, s.db, sess.UserID)
@@ -505,8 +538,11 @@ func (s *Service) SessionUser(ctx context.Context, token string) (Session, Accou
 }
 
 // DeleteSession logs a session out.
-func (s *Service) DeleteSession(ctx context.Context, token string) {
-	s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, auth.Hash(token))
+func (s *Service) DeleteSession(ctx context.Context, token string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, auth.Hash(token)); err != nil {
+		return internal(err)
+	}
+	return nil
 }
 
 // CreateToken issues an API token for the actor; the plaintext is returned

@@ -39,6 +39,7 @@ type server struct {
 	mux        *http.ServeMux
 	loginLimit *auth.Limiter
 	apiLimit   *auth.Limiter
+	apiIPLimit *auth.Limiter // before authentication (Codex M2 P2)
 }
 
 // New returns the admin handler.
@@ -57,6 +58,7 @@ func New(d Deps) http.Handler {
 		mux:        http.NewServeMux(),
 		loginLimit: auth.NewLimiter(30, time.Minute, d.Now),
 		apiLimit:   auth.NewLimiter(120, time.Minute, d.Now),
+		apiIPLimit: auth.NewLimiter(300, time.Minute, d.Now),
 	}
 	s.routes()
 	return s.requestID(s.securityHeaders(s.hostCheck(s.mux)))

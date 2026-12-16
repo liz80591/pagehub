@@ -141,20 +141,24 @@ func (t *Throttle) Success(key string) {
 }
 
 // Limiter is a fixed-window request counter per key (login / API rate).
+// Its table is bounded: when full, stale windows are reclaimed at most once
+// per window and new keys are refused until there is room again.
 type Limiter struct {
-	mu     sync.Mutex
-	max    int
-	window time.Duration
-	now    func() time.Time
-	start  map[string]time.Time
-	count  map[string]int
+	mu        sync.Mutex
+	max       int
+	window    time.Duration
+	now       func() time.Time
+	start     map[string]time.Time
+	count     map[string]int
+	maxKeys   int
+	lastPurge time.Time
 }
 
 func NewLimiter(max int, window time.Duration, now func() time.Time) *Limiter {
 	if now == nil {
 		now = time.Now
 	}
-	return &Limiter{max: max, window: window, now: now, start: map[string]time.Time{}, count: map[string]int{}}
+	return &Limiter{max: max, window: window, now: now, start: map[string]time.Time{}, count: map[string]int{}, maxKeys: 10000}
 }
 
 // Allow records one request and reports whether it is within the limit.
@@ -162,13 +166,21 @@ func (l *Limiter) Allow(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if s, ok := l.start[key]; !ok || now.Sub(s) >= l.window {
-		if len(l.start) > 10000 { // bound memory: drop stale windows
+	s, ok := l.start[key]
+	if !ok || now.Sub(s) >= l.window {
+		if !ok && len(l.start) >= l.maxKeys {
+			if now.Sub(l.lastPurge) < l.window && !l.lastPurge.IsZero() {
+				return false
+			}
+			l.lastPurge = now
 			for k, s := range l.start {
 				if now.Sub(s) >= l.window {
 					delete(l.start, k)
 					delete(l.count, k)
 				}
+			}
+			if len(l.start) >= l.maxKeys {
+				return false
 			}
 		}
 		l.start[key] = now

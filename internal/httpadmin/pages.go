@@ -75,6 +75,9 @@ func (s *server) deletePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rev, err := revisionField(r.PostFormValue("expected_revision"), true)
+	if err == nil && rev == nil {
+		err = badReq("缺少 expected_revision。")
+	}
 	if err != nil {
 		http.Redirect(w, r, back+"?e=invalid_request", http.StatusSeeOther)
 		return
