@@ -18,7 +18,7 @@
           <a class="btn sm" href="/skill/pagehub-publish.zip">下載 zip</a>
           <span class="path">{{.Data.Version}} · 更新於 {{.Data.Date}}</span>
         </div>
-        <p class="path" style="margin:8px 0 0">會安裝到 <code>~/.claude/skills/pagehub-publish/</code>（Windows：<code>%USERPROFILE%\.claude\skills\pagehub-publish\</code>）。</p>
+        <p class="help" style="margin:8px 0 0">會安裝到 <code>~/.claude/skills/pagehub-publish/</code>（Windows：<code>%USERPROFILE%\.claude\skills\pagehub-publish\</code>）。</p>
       </section>
       <section class="step">
         <h3><span class="num">2</span>產生 token</h3>
@@ -29,12 +29,12 @@
           <pre class="cmd hidden" data-pane="ps" style="margin-top:6px">{{$.Data.SetupPS}}</pre>
           <div class="row" style="margin-top:6px"><button type="button" class="btn sm" data-copy="{{$.Data.SetupBash}}" data-copy-bash="{{$.Data.SetupBash}}" data-copy-ps="{{$.Data.SetupPS}}">複製設定指令</button><span class="path">切換上方 macOS / Windows 分頁可換成對應指令</span></div>
         </div>{{end}}
-        {{if .Data.Tokens}}<table style="margin-bottom:12px">
+        {{if .Data.Tokens}}<div class="table-scroll token-table" role="region" aria-label="Token 清單，可水平捲動" tabindex="0"><table>
           <thead><tr><th>名稱</th><th>建立</th><th>最後使用</th><th></th></tr></thead>
           <tbody>{{range .Data.Tokens}}<tr><td>{{.Name}}</td><td><time datetime="{{iso .CreatedAt}}">{{iso .CreatedAt}}</time></td>
             <td>{{if .LastUsedAt}}<time datetime="{{iso (derefTime .LastUsedAt)}}">{{iso (derefTime .LastUsedAt)}}</time>{{else}}<span class="path">尚未使用</span>{{end}}</td>
             <td class="actions"><form method="post" action="/tokens/{{.ID}}/revoke" data-confirm="撤銷「{{.Name}}」？使用它的 Claude 將無法再發佈。"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="btn sm danger">撤銷</button></form></td></tr>{{end}}</tbody>
-        </table>{{end}}
+        </table></div>{{end}}
         <form method="post" action="/tokens" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{.CSRF}}">
           <div style="flex:1"><label for="tn">名稱（例如：我的 MacBook）</label><input id="tn" name="name" required maxlength="60" autocomplete="off"></div>
@@ -44,8 +44,8 @@
       <section class="step">
         <h3><span class="num">3</span>在對話裡用</h3>
         <p style="margin:0">「把這份報告發佈到 pagehub 的 em 資料夾」</p>
-        <p class="path" style="margin:6px 0 0">→ Claude 會提議路徑、檢查可不可用、確認後發佈並回你網址。覆蓋自己的頁面前一定會先問你。</p>
-        <p class="path" style="margin:10px 0 0">沒裝 skill 的 AI 也可以：「讀 <code>{{.Data.AdminURL}}llms.txt</code> 然後幫我發佈」。</p>
+        <p class="help" style="margin:6px 0 0">→ Claude 會提議路徑、檢查可不可用、確認後發佈並回你網址。覆蓋自己的頁面前一定會先問你。</p>
+        <p class="help" style="margin:10px 0 0">沒裝 skill 的 AI 也可以：「讀 <code>{{.Data.AdminURL}}llms.txt</code> 然後幫我發佈」。</p>
       </section>
     </div>
     <aside class="card pad">

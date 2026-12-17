@@ -1,4 +1,4 @@
-{{define "content"}}<main><div class="card pad" style="max-width:640px;margin:0 auto">
+{{define "content"}}<main><div class="card pad dialog-card wide">
   <h1>刪除資料夾 <code>{{.Data.Path}}/</code></h1>
   {{if .Error}}<div class="note bad">{{.Error}}</div>{{end}}
   {{if or .Data.Pages .Data.Folders}}

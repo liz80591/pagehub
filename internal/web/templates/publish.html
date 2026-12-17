@@ -11,26 +11,26 @@
         <div id="file-card" class="file hidden"><div class="ico" id="file-kind">HTML</div>
           <div class="meta"><div><b id="file-name"></b></div><div id="file-meta"></div></div>
           <button type="button" class="btn sm" id="file-change">換一個</button></div>
-        <div id="file-note" class="note hidden"></div>
+        <div id="file-note" class="note hidden" role="status" aria-live="polite"></div>
       </section>
       <section class="step">
         <h3><span class="num">2</span>放在哪裡</h3>
         {{if .Data.LockedPath}}
           <div class="pathrow"><span class="base">{{.Data.ViewBase}}</span><b>{{.Data.LockedPath}}</b><span class="base">/</span></div>
-          <p class="path" style="margin:6px 0 0">路徑固定，不能修改。要換網址請刪除後重新發佈。</p>
+          <p class="help" style="margin:6px 0 0">路徑固定，不能修改。要換網址請刪除後重新發佈。</p>
         {{else}}
           <div class="tree" id="tree" role="listbox" aria-label="選擇資料夾"><span class="spin"></span> 載入資料夾…</div>
           <div class="pathrow"><span class="base">{{.Data.ViewBase}}</span><span id="folder-prefix"></span><input id="name" aria-label="頁面名稱" placeholder="頁面名稱" autocomplete="off" spellcheck="false"><span class="base">/</span></div>
         {{end}}
-        <div id="path-note" class="note hidden"></div>
+        <div id="path-note" class="note hidden" role="status" aria-live="polite"></div>
         <div id="entry-box" class="hidden" style="margin-top:14px">
           <label for="entry">入口頁</label>
-          <p class="path" style="margin:0 0 6px">zip 裡沒有 index.html，請選打開網址時要顯示哪一頁。</p>
+          <p class="help" style="margin:0 0 6px">zip 裡沒有 index.html，請選打開網址時要顯示哪一頁。</p>
           <select id="entry"></select>
         </div>
       </section>
       <div class="actions-row"><a class="btn" href="/">取消</a><button class="btn primary" id="go" type="button" disabled>發佈</button></div>
-      <div id="go-note" class="note bad hidden" style="margin:0 22px 18px"></div>
+      <div id="go-note" class="note bad hidden" style="margin:0 22px 18px" role="alert"></div>
     </div>
     <aside class="card pad side">
       <h4>路徑規則</h4>

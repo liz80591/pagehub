@@ -1,5 +1,5 @@
 {{define "content"}}<div class="center"><form class="card login" method="post" action="/login">
-  <div class="logo" style="font-size:22px">page<span>hub</span> <span class="tag">管理</span></div>
+  <div class="logo">page<span>hub</span> <span class="tag">管理</span></div>
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
   <label for="username">帳號</label><input id="username" name="username" type="text" autocomplete="username" value="{{.Data.Username}}" required autofocus>
   <label for="password">密碼</label><input id="password" name="password" type="password" autocomplete="current-password" required>
