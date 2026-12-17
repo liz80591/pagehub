@@ -1,10 +1,10 @@
 {{define "content"}}<main>
   <h1>全部頁面</h1>
-  <p class="sub">{{.Data.PageCount}} 個頁面 · {{.Data.FolderCount}} 個資料夾（{{.Data.EmptyFolders}} 個空的）· 頁面共 {{bytes .Data.TotalBytes}}</p>
+  <p class="sub"><span class="count">{{.Data.PageCount}} 個頁面</span> · <span class="count">{{.Data.FolderCount}}</span> 個資料夾（<span class="count">{{.Data.EmptyFolders}}</span> 個空的）· 頁面共 <span class="count">{{bytes .Data.TotalBytes}}</span></p>
   {{if .Flash}}<div class="note ok" style="margin:0 0 14px">{{.Flash}}</div>{{end}}
   {{if .Error}}<div class="note bad" style="margin:0 0 14px">{{.Error}}</div>{{end}}
   <div class="chips"><a class="chip {{if eq .Data.Filter ""}}on{{end}}" href="/admin/pages">全部</a><a class="chip {{if eq .Data.Filter "empty"}}on{{end}}" href="/admin/pages?filter=empty">空資料夾 {{.Data.EmptyFolders}}</a><a class="chip {{if eq .Data.Filter "disabled"}}on{{end}}" href="/admin/pages?filter=disabled">停用者的頁面 {{.Data.DisabledOwners}}</a></div>
-  <div class="card">{{if .Data.Nodes}}<table>
+  <div class="card table-scroll" role="region" aria-label="全部頁面清單，可水平捲動" tabindex="0">{{if .Data.Nodes}}<table class="pages-table">
     <thead><tr><th>路徑</th><th>類型</th><th>擁有者／建立者</th><th>大小</th><th>更新</th><th style="text-align:right">操作</th></tr></thead>
     <tbody>{{range .Data.Nodes}}<tr>
       {{if eq .Kind "folder"}}
@@ -16,7 +16,7 @@
         <td><span class="indent" style="width:{{indent .Depth}}px"></span>📄 <b>{{.Title}}</b><div class="path" style="padding-left:{{indent .Depth}}px">{{.Path}}</div></td>
         <td>頁面</td>
         <td>{{.OwnerName}}{{if .OwnerDisabled}} <span class="pill warn">已停用</span>{{end}}</td>
-        <td>{{bytes .SizeBytes}}</td>
+        <td class="count">{{bytes .SizeBytes}}</td>
         <td><time datetime="{{iso .UpdatedAt}}">{{iso .UpdatedAt}}</time></td>
         <td class="actions"><a class="btn sm" href="{{.URL}}" target="_blank" rel="noopener">開啟</a> <a class="btn sm" href="/admin/pages/{{.ID}}/transfer">轉移…</a>
           <form method="post" action="/pages/{{.ID}}/delete" data-confirm="確定刪除「{{.Title}}」（{{.Path}}）？網址會立即失效。">
