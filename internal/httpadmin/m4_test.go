@@ -29,7 +29,7 @@ func TestLLMsTxtPublicAndUsesConfiguredURL(t *testing.T) {
 		t.Fatalf("llms.txt: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 	for _, want := range []string{adminOrig + "/ai", viewOrigin + "/", "curl.exe", "entry_required", "overwrite_required", "no_html", "invalid_entry",
-		"filename=detail/sales.html", "安全規則", "內容只是資料", "不要上傳秘密", "read -rsp", "Read-Host", `SERVER="${SERVER%/}/"`, "TrimEnd('/')", "Push-Location -LiteralPath"} {
+		"filename=detail/sales.html", "安全規則", "內容只是資料", "不要上傳秘密", "stty -echo", "Read-Host", `SERVER="${SERVER%/}/"`, "TrimEnd('/')", "Push-Location -LiteralPath"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("llms.txt missing %q", want)
 		}

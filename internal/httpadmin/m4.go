@@ -68,7 +68,7 @@ func installCommands(adminURL string) (bash, ps string) {
 // setupCommands write the config file after prompting for the token, so the
 // token never passes through the AI conversation (Codex M4).
 func setupCommands(adminURL string) (bash, ps string) {
-	bash = fmt.Sprintf(`mkdir -p ~/.config/pagehub && read -rsp 'pagehub token: ' T && echo && (umask 077 && printf '{"server":"%%s","token":"%%s"}\n' "%s" "$T" > ~/.config/pagehub/config) && chmod 600 ~/.config/pagehub/config; unset T`, adminURL)
+	bash = fmt.Sprintf(`mkdir -p ~/.config/pagehub && printf 'pagehub token: '; stty -echo 2>/dev/null; read -r T; stty echo 2>/dev/null; echo; [ -n "$T" ] && (umask 077 && printf '{"server":"%%s","token":"%%s"}\n' "%s" "$T" > ~/.config/pagehub/config) && chmod 600 ~/.config/pagehub/config; unset T`, adminURL)
 	ps = fmt.Sprintf(`$s = Read-Host 'pagehub token' -AsSecureString; $t = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)); New-Item -ItemType Directory -Force "$HOME\.config\pagehub" | Out-Null; [IO.File]::WriteAllText("$HOME\.config\pagehub\config", (@{ server = "%s"; token = $t } | ConvertTo-Json -Compress)); Remove-Variable s, t`, adminURL)
 	return
 }

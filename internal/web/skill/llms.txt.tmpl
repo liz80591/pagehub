@@ -32,10 +32,10 @@ pagehub 是公司內網的 HTML 頁面發佈服務：上傳一個 HTML（或 zip
 2. **請使用者自己在終端機執行下面的設定指令**，指令會提示貼上 token（不會顯示、不會進入對話）。在 Claude Code 裡可以在輸入框打 `!` 再貼指令執行。不要請使用者把 token 貼進對話。
 3. 設定檔建立後，呼叫 whoami 驗證；失敗就請使用者重新產生 token 再執行一次。
 
-bash（macOS / Linux / Git Bash）：
+macOS / Linux（bash 或 zsh 都可以）：
 
 ```bash
-mkdir -p ~/.config/pagehub && read -rsp 'pagehub token: ' T && echo && (umask 077 && printf '{"server":"%s","token":"%s"}\n' "{{.AdminURL}}" "$T" > ~/.config/pagehub/config) && chmod 600 ~/.config/pagehub/config; unset T
+mkdir -p ~/.config/pagehub && printf 'pagehub token: '; stty -echo 2>/dev/null; read -r T; stty echo 2>/dev/null; echo; [ -n "$T" ] && (umask 077 && printf '{"server":"%s","token":"%s"}\n' "{{.AdminURL}}" "$T" > ~/.config/pagehub/config) && chmod 600 ~/.config/pagehub/config; unset T
 ```
 
 PowerShell（Windows）：
