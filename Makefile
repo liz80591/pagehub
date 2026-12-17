@@ -25,10 +25,12 @@ SERVE_FLAGS = --data-dir "$(DATA_DIR)" --view-addr "$(VIEW_ADDR)" --admin-addr "
         install install-dry uninstall review
 
 help: ## 顯示這份說明
-	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z_-]+:.*## /{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}' $(MAKEFILE_LIST)
-	@echo ""
-	@echo "  變數：DATA_DIR=$(DATA_DIR)"
-	@echo "        VIEW_ADDR=$(VIEW_ADDR) ADMIN_ADDR=$(ADMIN_ADDR) PUBLIC_HOST=$(PUBLIC_HOST)"
+	@awk 'BEGIN{FS=":.*## "} \
+		/^## ──/ {t=$$0; sub(/^## ── */,"",t); gsub(/─/,"",t); sub(/ +$$/,"",t); printf "\n\033[1m%s\033[0m\n",t; next} \
+		/^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-16s\033[0m%s\n",$$1,$$2}' $(MAKEFILE_LIST)
+	@printf "\n\033[1m可覆寫的變數\033[0m（例：make run VIEW_ADDR=:9000）\n"
+	@printf "  \033[36m%-16s\033[0m%s\n" DATA_DIR "$(DATA_DIR)" VIEW_ADDR "$(VIEW_ADDR)" ADMIN_ADDR "$(ADMIN_ADDR)" \
+		PUBLIC_HOST "$(or $(PUBLIC_HOST),（自動偵測）)" ADMIN_USER "$(ADMIN_USER)" USER_ACCOUNT "$(or $(USER_ACCOUNT),（install 預設）)"
 
 ## ── 開發 ─────────────────────────────────────────────
 
